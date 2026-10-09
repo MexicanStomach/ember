@@ -53,3 +53,25 @@ test('imports silent videos with a notes WAV and rejects audio-only files withou
     await assert.rejects(importVideo({ source, output: rejected, ffmpeg, ffprobe, signal: abort.signal }), /abort/i);
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
+
+const hasFfmpeg = [ffmpeg, ffprobe].every(tool => require('node:child_process').spawnSync(tool, ['-version']).status === 0);
+
+test('levels and wav give the editor 10 ms loudness and 16 kHz word-timing audio', { skip: !hasFfmpeg && 'ffmpeg is not installed' }, async () => {
+  const { audioLevels, writeWav } = require('../src/windows-record-tools');
+  const { readWav } = require('../src/word-timing');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ember-levels-test-'));
+  try {
+    const source = path.join(directory, 'tone.m4a');
+    await runCommand(ffmpeg, ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '1', '-c:a', 'aac', source]);
+    const levels = await audioLevels({ source, rate: 100, ffmpeg, ffprobe });
+    assert.equal(levels.rate, 100);
+    assert.ok(levels.peak.length >= 95 && levels.peak.length <= 110);
+    assert.equal(levels.peak.length, levels.rms.length);
+    assert.ok(levels.peak.every((value, index) => value >= levels.rms[index] && value <= 1));
+    const wav = path.join(directory, 'words.wav');
+    const done = await writeWav({ source, output: wav, ffmpeg, ffprobe });
+    assert.equal(done.type, 'done');
+    const samples = readWav(wav);
+    assert.ok(samples.length >= 15000 && samples.length <= 17500);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
