@@ -79,3 +79,10 @@ test("on Windows the worker is an .exe and the sound is decoded with ffmpeg", ()
   const checkout = helperPaths("C:\\code\\ember", { platform: "win32", env: {} });
   assert.equal(checkout.parakeet, "C:\\code\\ember\\native\\parakeet-worker\\target\\release\\meeting-notes-parakeet-worker.exe");
 });
+
+test("the CLI saves several files to a folder, not one --out file", async () => {
+  const { run } = require("../src/cli");
+  const file = __filename;
+  await assert.rejects(run(["transcribe", file, file, "--out", "x.json"], { tools: {}, out: () => {} }), /--out is for one file/);
+  await assert.rejects(run(["transcribe", file, "--format", "docx"], { tools: {}, out: () => {} }), /Unknown format/);
+});
