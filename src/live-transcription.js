@@ -19,8 +19,8 @@ const SAMPLE_RATE = 16000;
 const MIN_TRANSCRIBE_TIMEOUT_MS = 20000;
 
 class LiveParakeetTranscriber {
-  constructor({ app, modelPath, spawnImpl = spawn, timers = globalThis }) {
-    this.binaryPath = workerPath(app);
+  constructor({ app, modelPath, binaryPath = null, spawnImpl = spawn, timers = globalThis }) {
+    this.binaryPath = binaryPath || workerPath(app);
     this.modelPath = modelPath;
     this.spawn = spawnImpl;
     this.timers = timers;
