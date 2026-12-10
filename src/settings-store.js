@@ -150,6 +150,7 @@ class SettingsStore {
       captureSharedScreens: this.data.captureSharedScreens ?? true,
       whatsNewSeen: this.data.whatsNewSeen || "",
       liveNudges: this.data.liveNudges ?? true,
+      coaching: this.data.coaching ?? true,
       aiProvider: this.data.aiProvider === "local" ? "local" : "openrouter",
       noteTemplate: this.data.noteTemplate || "auto",
       customTemplates: normalizeCustomTemplates(this.data.customTemplates),
@@ -246,6 +247,7 @@ class SettingsStore {
       captureSharedScreens: runtime.captureSharedScreens,
       whatsNewSeen: runtime.whatsNewSeen,
       liveNudges: runtime.liveNudges,
+      coaching: runtime.coaching,
       aiProvider: runtime.aiProvider,
       noteTemplate: runtime.noteTemplate,
       customTemplates: runtime.customTemplates,
@@ -340,6 +342,7 @@ class SettingsStore {
     if (typeof update.knowledgeEnabled === "boolean") this.data.knowledgeEnabled = update.knowledgeEnabled;
     if (typeof update.captureSharedScreens === "boolean") this.data.captureSharedScreens = update.captureSharedScreens;
     if (typeof update.liveNudges === "boolean") this.data.liveNudges = update.liveNudges;
+    if (typeof update.coaching === "boolean") this.data.coaching = update.coaching;
     if (["local", "openrouter"].includes(update.aiProvider)) this.data.aiProvider = update.aiProvider;
     if (typeof update.noteTemplate === "string" && /^[a-z0-9-]{2,40}$/.test(update.noteTemplate)) this.data.noteTemplate = update.noteTemplate;
     if (update.sync && typeof update.sync === "object") {

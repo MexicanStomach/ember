@@ -105,6 +105,7 @@ function getSettings(overrides = {}) {
     knowledgeEnabled: overrides.knowledgeEnabled ?? true,
     captureSharedScreens: overrides.captureSharedScreens ?? true,
     liveNudges: overrides.liveNudges ?? true,
+    coaching: overrides.coaching ?? true,
     liveNudgeFrequency: overrides.liveNudgeFrequency || "normal",
     coachMode: overrides.coachMode || "sales",
     coachCues: overrides.coachCues ?? true,
