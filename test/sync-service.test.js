@@ -105,7 +105,7 @@ test("a missing sync folder is an error and nothing is written", async (t) => {
   pc.on("status", (status) => statuses.push(status));
   assert.equal(await pc.start(), false);
   assert.equal(pc.status().state, "error");
-  assert.equal(pc.status().message, "Sync folder not found — is Google Drive running?");
+  assert.equal(pc.status().message, "Sync folder not found. Is Google Drive running?");
   assert.equal(statuses.at(-1).state, "error");
   pc.publish("dictionary", { x: { term: "X", heardAs: [], updatedAt: 1 } });
   await pc.flush();
@@ -205,4 +205,38 @@ test("sync picks up again when the Drive folder comes back, writing what was wai
   assert.equal(await pc.refresh(), true);
   assert.equal(pc.status().state, "ok");
   assert.deepEqual(Object.keys(await pc.readMerged("dictionary")), ["x"]);
+});
+
+test("a device file that's briefly locked is retried, and a merge never leaves it out", async (t) => {
+  const root = tempDir("sync-root-");
+  const failures = new Map();
+  const readFile = async (filePath, encoding) => {
+    const left = failures.get(filePath) || 0;
+    if (left > 0) {
+      failures.set(filePath, left - 1);
+      throw Object.assign(new Error("locked"), { code: "EBUSY" });
+    }
+    return fs.promises.readFile(filePath, encoding);
+  };
+  const pc = service(root, tempDir("sync-pc-"), { readFile, retryDelayMs: 1 });
+  const mac = service(root, tempDir("sync-mac-"));
+  t.after(() => {
+    pc.stop();
+    mac.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  await pc.start();
+  await mac.start();
+  mac.publish("dictionary", { priya: { term: "Priya", heardAs: [], updatedAt: 1 } });
+  await mac.flush();
+  const macFile = path.join(root, "Ember", "sync", "devices", mac.deviceId, "dictionary.json");
+  failures.set(macFile, 2);
+  assert.deepEqual(Object.keys(await pc.readMerged("dictionary")), ["priya"]);
+
+  failures.set(macFile, 99);
+  const changes = [];
+  pc.on("changed", (kind) => changes.push(kind));
+  assert.equal(await pc.refresh(), false);
+  assert.deepEqual(changes, []);
+  assert.equal(pc.status().state, "ok");
 });

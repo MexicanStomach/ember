@@ -14,7 +14,7 @@ const { mergeRecords, pruneTombstones } = require("./merge");
 
 const KINDS = ["dictionary", "templates", "library"];
 const DEVICE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const NOT_FOUND = "Sync folder not found — is Google Drive running?";
+const NOT_FOUND = "Sync folder not found. Is Google Drive running?";
 
 // How each kind sits in its file, following the spec's layout.
 const CODECS = {
@@ -45,18 +45,29 @@ const CODECS = {
   },
 };
 
-async function readJson(filePath) {
-  try {
-    return JSON.parse(await fsp.readFile(filePath, "utf8"));
-  } catch {
-    return null;
+// Windows (and Drive's virtual drive) briefly lock a file while another process reads, writes or
+// uploads it. Those errors are retried; if a file stays locked the caller hears about it.
+const TRANSIENT = new Set(["EBUSY", "EPERM", "EACCES", "EAGAIN"]);
+
+class TransientError extends Error {}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function withRetry(action, delayMs, attempts = 5) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await action();
+    } catch (error) {
+      if (!TRANSIENT.has(error.code) || attempt >= attempts) throw error;
+      await sleep(delayMs * attempt);
+    }
   }
 }
 
-async function writeJson(filePath, value) {
+async function writeJson(filePath, value, delayMs = 50) {
   const temporaryPath = path.join(path.dirname(filePath), `.${path.basename(filePath)}.tmp`);
   await fsp.writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  await fsp.rename(temporaryPath, filePath);
+  await withRetry(() => fsp.rename(temporaryPath, filePath), delayMs);
 }
 
 function isDirectory(candidate) {
@@ -68,7 +79,7 @@ function isDirectory(candidate) {
 }
 
 class SyncService extends EventEmitter {
-  constructor({ root, userDataDir, deviceName, platform = process.platform, appVersion = "", pollMs = 45_000, debounceMs = 2_000, watch = true, now = Date.now, onConnect = null }) {
+  constructor({ root, userDataDir, deviceName, platform = process.platform, appVersion = "", pollMs = 45_000, debounceMs = 2_000, watch = true, now = Date.now, onConnect = null, readFile = fsp.readFile, retryDelayMs = 50 }) {
     super();
     this.root = root ? path.resolve(root) : null;
     this.userDataDir = userDataDir;
@@ -80,6 +91,8 @@ class SyncService extends EventEmitter {
     this.watchEnabled = watch;
     this.now = now;
     this.onConnect = onConnect;
+    this.readFile = readFile;
+    this.retryDelayMs = retryDelayMs;
     this.deviceId = null;
     this.state = { state: "off", message: "", lastSyncAt: null, devices: 0 };
     this.own = {};
@@ -111,6 +124,23 @@ class SyncService extends EventEmitter {
     return path.join(this.devicesDir, this.deviceId);
   }
 
+  // null when the file is missing or not valid JSON (skipped); throws TransientError if it stays locked.
+  async #readJson(filePath) {
+    let text;
+    try {
+      text = await withRetry(() => this.readFile(filePath, "utf8"), this.retryDelayMs);
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      if (TRANSIENT.has(error.code)) throw new TransientError(`${path.basename(filePath)} is busy`);
+      throw error;
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+
   #setStatus(changes) {
     const next = { ...this.state, ...changes };
     if (JSON.stringify(next) === JSON.stringify(this.state)) return;
@@ -133,10 +163,14 @@ class SyncService extends EventEmitter {
     return false;
   }
 
+  #writeJson(filePath, value) {
+    return writeJson(filePath, value, this.retryDelayMs);
+  }
+
   async ensureLayout() {
     if (!this.deviceId) this.deviceId = loadDevice(this.userDataDir).id;
     for (const dir of [this.meetingsDir, this.recordingsDir, this.ownDir]) await fsp.mkdir(dir, { recursive: true });
-    await writeJson(path.join(this.ownDir, "device.json"), {
+    await this.#writeJson(path.join(this.ownDir, "device.json"), {
       id: this.deviceId,
       name: this.deviceName,
       platform: this.platform,
@@ -159,7 +193,7 @@ class SyncService extends EventEmitter {
     try {
       await this.ensureLayout();
       for (const kind of KINDS) {
-        const file = await readJson(path.join(this.ownDir, `${kind}.json`));
+        const file = await this.#readJson(path.join(this.ownDir, `${kind}.json`));
         this.own[kind] = file ? CODECS[kind].decode(file) : null;
       }
       await this.onConnect?.();
@@ -229,7 +263,7 @@ class SyncService extends EventEmitter {
         const filePath = path.join(this.ownDir, `${kind}.json`);
         if (JSON.stringify(this.own[kind]) !== JSON.stringify(pruned) || !fs.existsSync(filePath)) {
           await fsp.mkdir(this.ownDir, { recursive: true });
-          await writeJson(filePath, body);
+          await this.#writeJson(filePath, body);
         }
         this.own[kind] = pruned;
         this.pending.delete(kind);
@@ -249,7 +283,7 @@ class SyncService extends EventEmitter {
   async readMerged(kind) {
     const perDevice = [];
     for (const dir of await this.#deviceDirs()) {
-      const file = await readJson(path.join(dir, `${kind}.json`));
+      const file = await this.#readJson(path.join(dir, `${kind}.json`));
       if (file) perDevice.push({ deviceId: path.basename(dir), records: CODECS[kind].decode(file) });
     }
     return mergeRecords(perDevice);
@@ -284,12 +318,17 @@ class SyncService extends EventEmitter {
     }
     try {
       await this.flush();
-      for (const kind of KINDS) this.#emitIfChanged(kind, await this.readMerged(kind));
+      // Read everything first: a file that stays locked skips this round instead of emitting a
+      // merge that leaves a device out.
+      const merged = {};
+      for (const kind of KINDS) merged[kind] = await this.readMerged(kind);
+      for (const kind of KINDS) this.#emitIfChanged(kind, merged[kind]);
       this.#emitIfChanged("meetings", null, await this.#meetingsSignature());
       const devices = (await this.#deviceDirs()).filter((dir) => fs.existsSync(path.join(dir, "device.json"))).length;
       this.#setStatus({ state: "ok", message: "", lastSyncAt: this.now(), devices });
       return true;
     } catch (error) {
+      if (error instanceof TransientError) return false;
       this.#fail(error.code === "ENOENT" ? NOT_FOUND : `Couldn't read the sync folder: ${error.message}`);
       return false;
     }
