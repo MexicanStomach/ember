@@ -109,6 +109,8 @@ class DictationController extends EventEmitter {
     this.overlayTimer = null;
     this.limitTimer = null;
     this.lastText = "";
+    // The one clipboard restore waiting to run: { snapshot, timer, text }.
+    this.pendingRestore = null;
 
     helper.on("down", () => this.handleDown());
     helper.on("up", () => this.handleUp());
@@ -258,9 +260,19 @@ class DictationController extends EventEmitter {
     const delivery = plan.mode;
     this.emit("delivery", { delivery, reason: plan.reason, focus });
     if (delivery !== "copy") {
+      // A paste inside the last one's restore window: the clipboard still holds that dictation,
+      // so the snapshot it saved, the user's own clipboard, is the one to give back.
+      const pending = this.pendingRestore;
       let snapshot = null;
+      if (pending) {
+        this.timers.clearTimeout(pending.timer);
+        this.pendingRestore = null;
+        try {
+          if (sameText(this.clipboard.readText(), pending.text)) snapshot = pending.snapshot;
+        } catch {}
+      }
       try {
-        snapshot = this.clipboard.snapshot();
+        if (!snapshot) snapshot = this.clipboard.snapshot();
       } catch (error) {
         console.warn("Couldn't save the clipboard before pasting:", error.message);
       }
@@ -280,7 +292,9 @@ class DictationController extends EventEmitter {
         return;
       }
       if (delivery === "paste" && snapshot && !this.getSettings().dictationKeepOnClipboard) {
-        this.timers.setTimeout(() => {
+        const restore = { snapshot, text, timer: null };
+        restore.timer = this.timers.setTimeout(() => {
+          if (this.pendingRestore === restore) this.pendingRestore = null;
           // Leave the clipboard alone if something else was copied in the meantime.
           try {
             if (sameText(this.clipboard.readText(), text)) this.clipboard.restore(snapshot);
@@ -288,6 +302,7 @@ class DictationController extends EventEmitter {
             console.warn("Couldn't restore the clipboard:", error.message);
           }
         }, CLIPBOARD_RESTORE_MS);
+        this.pendingRestore = restore;
       }
       this.overlay.show("pasted", delivery === "paste" ? "Pasted" : "Pasted · also on clipboard");
       this.emit("result", { text, pasted: true, app: focus?.app || "", secure: Boolean(focus?.secure) });

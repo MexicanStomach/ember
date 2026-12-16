@@ -42,6 +42,7 @@ const { getSettings, loadEnvironment, modelCandidates } = require("./config");
 const { LiveParakeetTranscriber } = require("./live-transcription");
 const { LivePhononTranscriber, encodeWav } = require("./phonon-transcription");
 const { TranscriberService } = require("./transcriber-service");
+const { dedupeOverlap } = require("./transcript-dedupe");
 const { DictationController, boostQuietSpeech, splitForTranscription } = require("./dictation");
 const { DictationOverlay } = require("./dictation-overlay");
 const { VoiceAskController } = require("./voice-ask");
@@ -1814,7 +1815,8 @@ async function createRecorderWindow() {
   publishZoomAutomationState();
 }
 
-async function refreshRuntimeSettings() {
+// Settings and the installed speech models, without the features built on them.
+async function loadCoreSettings() {
   transcriptionModels = await detectTranscriptionModels(modelCandidates(), {
     isInstalling: (id) => modelManager.isBusy(id),
   });
@@ -1830,6 +1832,10 @@ async function refreshRuntimeSettings() {
   await refreshDictionary();
   const activeModel = activeTranscriptionModel();
   if (activeModel?.type === "whisper") settings.whisperModel = activeModel.path;
+}
+
+async function refreshRuntimeSettings() {
+  await loadCoreSettings();
   await fsp.mkdir(settings.notesDir, { recursive: true, mode: 0o700 });
   rebuildMenu();
   zoomAutoRecording?.settingsChanged();
@@ -1950,8 +1956,19 @@ ipcMain.handle(
     if (source === "microphone" && recording.privateSpeech.some((window) => endedAt > window.start && startedAt < window.end)) return false;
     return recording.segmentQueue.push(async () => {
       // Waits here while the model is still loading (Windows starts capture first).
-      const transcriber = liveTranscriber || (await recording.transcriberReady);
+      let transcriber = liveTranscriber || (await recording.transcriberReady);
       if (!transcriber) return;
+      // A timed-out clip kills the shared worker; pick up the model's restarted one.
+      const model = liveTranscriberModel;
+      if (model && transcriber === liveTranscriber && !transcriber.child) {
+        const fresh = await transcribers.ensureRunning(model, transcriber);
+        if (liveTranscriber !== transcriber || liveTranscriberModel !== model) {
+          // The meeting let go of its transcriber while this one started.
+          if (fresh !== transcriber) await transcribers.release(model);
+          return;
+        }
+        liveTranscriber = transcriber = fresh;
+      }
       const seconds = samples.length / 16000;
       // The other side's voice print is taken alongside transcription, to tell people apart.
       // In a room the microphone hears everyone; on a call it's you, and that's how your voice is learned.
@@ -1962,8 +1979,13 @@ ipcMain.handle(
         transcriber.transcribe(samples),
         wantsVoice ? voiceEmbedder.embed(samples).catch(() => null) : null,
       ]);
-      const text = applyDictionary(rawText.trim(), settings.dictionaryEntries);
+      let text = applyDictionary(rawText.trim(), settings.dictionaryEntries);
+      // A segment that overlaps the one before it from this source (Windows' 0.3 s carry-over)
+      // can repeat that one's last words.
+      const previous = recording.lastSegmentBySource?.[source];
+      if (previous && startedAt && previous.endedAt && startedAt < previous.endedAt) text = dedupeOverlap(previous.text, text);
       if (!text) return;
+      recording.lastSegmentBySource = { ...recording.lastSegmentBySource, [source]: { text, endedAt } };
       const zoomSpeaker =
         source === "system" ? zoomObserver?.resolveSpeaker({ startedAt, endedAt }) : null;
       let voiceLabel = null;
@@ -4731,6 +4753,13 @@ app.whenReady().then(async () => {
   if (process.platform === "win32") {
     const persisted = settingsStore.runtime();
     if (persisted.dictationEnabled) ensureHotkeyHelper().setHotkey(persisted.dictationHotkey);
+    // Settings come first too, so a press is transcribed as soon as the model is warm instead of
+    // hearing "Ember is still starting" until knowledge indexing is done.
+    await loadCoreSettings();
+    const model = activeTranscriptionModel();
+    if (settings.dictationEnabled && model?.realtime) {
+      transcribers.keepWarm(model).catch((error) => console.error("Could not preload the dictation model:", error.message));
+    }
   }
   modelManager.on("progress", (progress) => {
     sendToPanels("models:progress", progress);

@@ -195,6 +195,23 @@ test("hold to talk: pastes into a text field and restores the previous clipboard
   assert.equal(h.controller.state, "idle");
 });
 
+test("two dictations inside the restore window still give back the original clipboard", async () => {
+  const h = harness();
+  await h.controller.deliver("first thought", { editable: true });
+  assert.equal(h.clipboard(), "first thought");
+  h.advance(800);
+  await h.controller.deliver("second thought", { editable: true });
+  assert.equal(h.clipboard(), "second thought");
+  // The first restore is cancelled; the one restore comes 1.5 s after the last paste.
+  h.advance(1400);
+  assert.equal(h.clipboard(), "second thought");
+  h.advance(100);
+  assert.equal(h.clipboard(), "previous clipboard");
+  h.advance(5000);
+  assert.equal(h.calls.filter((call) => call === "restore").length, 1);
+  assert.equal(h.clipboard(), "previous clipboard");
+});
+
 async function dictate(h, { settles = 5 } = {}) {
   h.helper.emit("down");
   await h.settle();
@@ -571,6 +588,59 @@ test("a hung Parakeet transcription times out and kills the worker", async () =>
   assert.equal(killed, 1);
   timers.advance(1);
   await quickRejected;
+});
+
+test("a meeting's transcriber that timed out is re-acquired so the next segment still transcribes", async () => {
+  const { LiveParakeetTranscriber } = require("../src/live-transcription");
+  const timers = fakeTimers();
+  const children = [];
+  // A fake Parakeet worker: the first one hangs on its first clip, later ones answer.
+  const spawnWorker = () => {
+    const hangs = children.length === 0;
+    let buffer = Buffer.alloc(0);
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill() {
+        setImmediate(() => child.emit("close", null));
+      },
+    });
+    child.stdin.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 8) {
+        const id = buffer.readUInt32LE(0);
+        const bytes = 8 + buffer.readUInt32LE(4) * 4;
+        if (buffer.length < bytes) return;
+        buffer = buffer.subarray(bytes);
+        if (!hangs) child.stdout.write(`${JSON.stringify({ id, text: "still here" })}\n`);
+      }
+    });
+    child.stdin.on("finish", () => setImmediate(() => child.emit("close", 0)));
+    children.push(child);
+    setImmediate(() => child.stdout.write('{"ready":true}\n'));
+    return child;
+  };
+  const app = { isPackaged: false, getAppPath: () => "/ember" };
+  const service = new TranscriberService({
+    createTranscriber: () => new LiveParakeetTranscriber({ app, modelPath: "/model", spawnImpl: spawnWorker, timers }),
+  });
+  const model = { id: "parakeet" };
+  let transcriber = await service.acquire(model);
+
+  const hung = assert.rejects(transcriber.transcribe(new Float32Array(1600)), /Transcription timed out/);
+  await new Promise((resolve) => setImmediate(resolve));
+  timers.advance(20000);
+  await hung;
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(transcriber.transcribe(new Float32Array(1600)), /not running/);
+
+  transcriber = await service.ensureRunning(model, transcriber);
+  assert.equal(children.length, 2, "a fresh worker was started");
+  assert.equal(await transcriber.transcribe(new Float32Array(1600)), "still here");
+  assert.equal(await service.ensureRunning(model, transcriber), transcriber, "a running transcriber is kept");
+  await service.release(model);
+  await service.stopAll();
 });
 
 test("restarts the warm dictation model as soon as its worker exits", async () => {

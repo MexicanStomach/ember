@@ -62,20 +62,52 @@ function speechThreshold(floor: number) {
   return Math.max(0.004, floor * 3)
 }
 
-// The microphone mostly hearing the speakers: the other side was louder at the same time.
-export function isBleed(micRms: number, sysRms: number): boolean {
-  return sysRms > 0 && sysRms > micRms * 1.5
+// Bleed checks compare the two sources in 20 ms frames.
+const FRAME_MS = 20
+
+// The microphone mostly hearing the speakers: never with echo cancellation on; otherwise the
+// mic stayed under 1.5x the system on at least 80% of the frames the system was speaking, and
+// never got loud itself. Talking over the other side on a headset has loud mic frames, so it stays.
+export function isBleedFrames(micFrames: number[], sysFrames: number[], floor: number, echoCancelled: boolean): boolean {
+  if (echoCancelled) return false
+  let peak = 0
+  for (const level of micFrames) peak = Math.max(peak, level)
+  if (peak >= Math.max(floor * 6, 0.02)) return false
+  const frames = Math.min(micFrames.length, sysFrames.length)
+  let systemActive = 0
+  let micQuieter = 0
+  for (let index = 0; index < frames; index += 1) {
+    if (!isSpeech(sysFrames[index], 0)) continue
+    systemActive += 1
+    if (micFrames[index] < sysFrames[index] * 1.5) micQuieter += 1
+  }
+  return systemActive > 0 && micQuieter >= systemActive * 0.8
 }
 
-export function meanLevelBetween(history: Level[], start: number, end: number): number {
-  let sum = 0
-  let count = 0
-  for (const level of history) {
-    if (level.at < start || level.at > end) continue
-    sum += level.rms
-    count += 1
+// The system frame level at each of these times (the nearest frame within half a frame), else 0.
+export function framesAt(history: Level[], times: number[]): number[] {
+  let cursor = 0
+  return times.map((at) => {
+    while (cursor < history.length && history[cursor].at < at - FRAME_MS / 2) cursor += 1
+    let best: Level | null = null
+    for (let index = cursor; index < history.length && history[index].at <= at + FRAME_MS / 2; index += 1) {
+      if (!best || Math.abs(history[index].at - at) < Math.abs(best.at - at)) best = history[index]
+    }
+    return best ? best.rms : 0
+  })
+}
+
+// Per-frame RMS of one audio callback, each stamped with the time it ended.
+function frameLevels(input: Float32Array, sampleRate: number, endedAt: number): Level[] {
+  const size = Math.max(1, Math.round((sampleRate * FRAME_MS) / 1000))
+  const levels: Level[] = []
+  for (let start = 0; start < input.length; start += size) {
+    const end = Math.min(input.length, start + size)
+    let energy = 0
+    for (let index = start; index < end; index += 1) energy += input[index] ** 2
+    levels.push({ at: endedAt - ((input.length - end) / sampleRate) * 1000, rms: Math.sqrt(energy / (end - start)) })
   }
-  return count ? sum / count : 0
+  return levels
 }
 
 // The microphone to reopen after a change: the same one, else the system default, else any input.
@@ -148,8 +180,9 @@ async function openPreferredMicrophone(preferredLabel: string) {
 // speakers reaches it. Falls back to the raw stream if the device can't be opened twice.
 async function openLiveMicrophone(deviceId: string, raw: MediaStream, windows: boolean) {
   if (!windows) return raw
+  let live: MediaStream
   try {
-    return await navigator.mediaDevices.getUserMedia({
+    live = await navigator.mediaDevices.getUserMedia({
       audio: {
         deviceId: { exact: deviceId },
         autoGainControl: false,
@@ -161,6 +194,18 @@ async function openLiveMicrophone(deviceId: string, raw: MediaStream, windows: b
     console.warn("Echo-cancelled microphone unavailable; live transcription uses the raw microphone:", (error as Error).message)
     return raw
   }
+  // Chromium can apply one processing config to every capture of a device. Two configs fighting
+  // over one microphone helps neither, so the already echo-cancelled raw stream serves both.
+  if (echoCancellationOn(raw)) {
+    console.warn("raw mic is echo-cancelled; using single stream")
+    stopStreams(live)
+    return raw
+  }
+  return live
+}
+
+function echoCancellationOn(stream: MediaStream) {
+  return stream.getAudioTracks()[0]?.getSettings().echoCancellation === true
 }
 
 function stopStreams(...streams: MediaStream[]) {
@@ -191,10 +236,12 @@ interface Segment {
 interface CaptureOptions {
   // Windows: noise-adaptive speech detection and 8 s segments that overlap by 0.3 s.
   adaptive: boolean
-  // Where this source records its frame levels, for bleed checks on the other source.
+  // Where this source records its 20 ms frame levels, for bleed checks on the other source.
   levels?: Level[]
-  // A microphone segment is dropped when this source was much louder at the same time.
+  // A microphone segment is dropped when it is only this source heard through the speakers.
   bleedFrom?: Level[]
+  // Whether the live microphone has echo cancellation on, which already removes the speakers.
+  echoCancelled?: () => boolean
 }
 
 function createLivePcmCapture(
@@ -217,8 +264,7 @@ function createLivePcmCapture(
   let sampleCount = 0
   let silentSamples = 0
   let segmentStartedAt: number | null = null
-  let levelSum = 0
-  let levelFrames = 0
+  let frames: Level[] = []
   let noiseFloor = 0
 
   function reset() {
@@ -227,8 +273,7 @@ function createLivePcmCapture(
     sampleCount = 0
     silentSamples = 0
     segmentStartedAt = null
-    levelSum = 0
-    levelFrames = 0
+    frames = []
   }
 
   // continuing: the segment hit the length cap mid-speech, so its last 0.3 s opens the next one.
@@ -245,7 +290,7 @@ function createLivePcmCapture(
     }
     const capturedStartedAt = segmentStartedAt
     const capturedEndedAt = Date.now() - (silentSamples / SAMPLE_RATE) * 1000
-    const level = levelFrames ? levelSum / levelFrames : 0
+    const micFrames = frames
     reset()
     if (continuing) {
       const overlap = segment.slice(segment.length - Math.round(SAMPLE_RATE * WINDOWS_OVERLAP_SECONDS))
@@ -253,11 +298,13 @@ function createLivePcmCapture(
       buffered = [overlap]
       sampleCount = overlap.length
       segmentStartedAt = capturedEndedAt - WINDOWS_OVERLAP_SECONDS * 1000
+      frames = micFrames.filter((frame) => frame.at >= (segmentStartedAt as number))
     }
     if (options.bleedFrom) {
-      const other = meanLevelBetween(options.bleedFrom, capturedStartedAt ?? capturedEndedAt, capturedEndedAt)
-      if (isBleed(level, other)) {
-        console.info(`Dropped a microphone segment as speaker bleed (mic ${level.toFixed(4)}, system ${other.toFixed(4)})`)
+      const mic = micFrames.map((frame) => frame.rms)
+      const system = framesAt(options.bleedFrom, micFrames.map((frame) => frame.at))
+      if (isBleedFrames(mic, system, noiseFloor, options.echoCancelled?.() ?? false)) {
+        console.info(`Dropped a microphone segment as speaker bleed (mic peak ${Math.max(...mic).toFixed(4)})`)
         return
       }
     }
@@ -270,10 +317,11 @@ function createLivePcmCapture(
     for (let index = 0; index < input.length; index += 1) energy += input[index] ** 2
     const rms = Math.sqrt(energy / input.length)
     const pcm = downsample(input, audioContext.sampleRate)
+    const now = Date.now()
+    const frameLevelsNow = options.levels || options.bleedFrom ? frameLevels(input, audioContext.sampleRate, now) : []
 
     if (options.levels) {
-      const now = Date.now()
-      options.levels.push({ at: now, rms })
+      options.levels.push(...frameLevelsNow)
       while (options.levels.length && options.levels[0].at < now - LEVEL_HISTORY_MS) options.levels.shift()
     }
     let speech: boolean
@@ -294,8 +342,7 @@ function createLivePcmCapture(
     if (!active) return
     buffered.push(pcm)
     sampleCount += pcm.length
-    levelSum += rms
-    levelFrames += 1
+    if (options.bleedFrom) frames.push(...frameLevelsNow)
     silentSamples = silent ? silentSamples + pcm.length : 0
 
     if (silentSamples >= SAMPLE_RATE * 0.55) submit()
@@ -324,6 +371,9 @@ function watchMicrophone(session: Session) {
 async function microphoneHealthy(session: Session, devices: MediaDeviceInfo[]) {
   const track = session.microphoneStream.getAudioTracks()[0]
   if (!track || track.readyState !== "live") return false
+  // The echo-cancelled copy live transcription hears can end on its own too.
+  const liveTrack = session.liveMicrophoneStream.getAudioTracks()[0]
+  if (!liveTrack || liveTrack.readyState !== "live") return false
   if (reopenDeviceId(devices, session.preferredDeviceId) !== session.microphoneDeviceId) return false
   // "default" moves when Windows switches the default input (a headset connecting, say).
   if (session.microphoneDeviceId === "default") {
@@ -352,20 +402,31 @@ async function reopenMicrophone(session: Session, reason: "ended" | "devicechang
       return
     }
     const raw = await openRawMicrophone(deviceId)
-    const live = await openLiveMicrophone(deviceId, raw, session.windows)
-    if (activeSession !== session) {
+    let live: MediaStream = raw
+    let microphoneSource: MediaStreamAudioSourceNode | null = null
+    let liveMicrophoneSource: MediaStreamAudioSourceNode | null = null
+    try {
+      live = await openLiveMicrophone(deviceId, raw, session.windows)
+      if (activeSession !== session) throw new Error("The recording ended while the microphone reopened.")
+      microphoneSource = session.audioContext.createMediaStreamSource(raw)
+      liveMicrophoneSource = live === raw ? microphoneSource : session.audioContext.createMediaStreamSource(live)
+    } catch (error) {
+      // Nothing half-opened is left running.
+      microphoneSource?.disconnect()
+      liveMicrophoneSource?.disconnect()
       stopStreams(raw, live)
-      return
+      if (activeSession !== session) return
+      throw error
     }
-    const { audioContext } = session
+    // The old microphone is let go completely: its nodes leave the graph and its tracks stop.
     session.microphoneSource.disconnect()
-    session.liveMicrophoneSource.disconnect()
+    if (session.liveMicrophoneSource !== session.microphoneSource) session.liveMicrophoneSource.disconnect()
     stopStreams(session.microphoneStream, session.liveMicrophoneStream)
     session.microphoneStream = raw
     session.liveMicrophoneStream = live
-    session.microphoneSource = audioContext.createMediaStreamSource(raw)
+    session.microphoneSource = microphoneSource
     session.microphoneSource.connect(session.microphoneBus)
-    session.liveMicrophoneSource = live === raw ? session.microphoneSource : audioContext.createMediaStreamSource(live)
+    session.liveMicrophoneSource = liveMicrophoneSource
     session.liveMicrophoneSource.connect(session.liveMicrophoneBus)
     session.microphoneDeviceId = deviceId
     watchMicrophone(session)
@@ -470,6 +531,8 @@ async function startRecording({
       createLivePcmCapture(audioContext, liveMicrophoneBus, "microphone", send, {
         adaptive: windows,
         bleedFrom: windows ? systemLevels : undefined,
+        // Read each time: a reopened microphone may come back with or without it.
+        echoCancelled: () => echoCancellationOn(session.liveMicrophoneStream),
       }),
       createLivePcmCapture(audioContext, systemSource, "system", send, {
         adaptive: windows,
