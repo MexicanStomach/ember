@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { SyncService } = require("./sync-service");
+const { isInside } = require("./paths");
 const { mergeRecords, dictionaryToRecords, recordsToDictionary, libraryToRecords, recordsToLibrary } = require("./merge");
 
 const OFF = { state: "off", message: "", lastSyncAt: null, devices: 0 };
@@ -156,8 +157,7 @@ class AppSync extends EventEmitter {
  */
 function effectiveNotesDir({ notesDir, sync }, exists = (dir) => fs.existsSync(dir)) {
   if (!sync?.enabled || !sync.root) return notesDir;
-  const inside = path.resolve(notesDir).startsWith(path.resolve(sync.root) + path.sep);
-  if (!inside || exists(sync.root)) return notesDir;
+  if (!isInside(notesDir, sync.root) || exists(sync.root)) return notesDir;
   return sync.previousNotesDir || path.join(os.homedir(), "MeetingNotes");
 }
 
