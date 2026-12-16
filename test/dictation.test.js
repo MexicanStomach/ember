@@ -447,3 +447,174 @@ test("Windows shortcut labels and defaults use Windows keys without reserved Win
   assert.equal(new Set(shortcuts).size, shortcuts.length);
   assert.ok(Object.values(defaults).every((shortcut) => !shortcut.modifiers.some((modifier) => modifier.includes("Command"))));
 });
+
+function fakeTimers() {
+  let now = 0;
+  const pending = [];
+  return {
+    setTimeout(callback, delay) {
+      const timer = { callback, at: now + delay, unref() {} };
+      pending.push(timer);
+      return timer;
+    },
+    clearTimeout(timer) {
+      const index = pending.indexOf(timer);
+      if (index !== -1) pending.splice(index, 1);
+    },
+    advance(ms) {
+      const until = now + ms;
+      for (;;) {
+        const next = pending.filter((timer) => timer.at <= until).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        now = next.at;
+        this.clearTimeout(next);
+        next.callback();
+      }
+      now = until;
+    },
+    delays: () => pending.map((timer) => timer.at - now),
+  };
+}
+
+function fakeHelperChild() {
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+  child.sent = [];
+  child.stdin.on("data", (chunk) => child.sent.push(...chunk.toString().trim().split("\n").map((line) => JSON.parse(line))));
+  return child;
+}
+
+test("restarts a crashing hotkey helper with backoff and reports it unavailable after 5 failures", async () => {
+  const timers = fakeTimers();
+  const children = [];
+  const helper = new HotkeyHelper({ binaryPath: "/fake", spawnImpl: () => children[children.push(fakeHelperChild()) - 1], timers });
+  helper.on("error", () => {});
+  const statuses = [];
+  helper.on("status", () => statuses.push({ ...helper.status }));
+  helper.start();
+  helper.setDictating(true);
+  const waits = [];
+  for (let failure = 1; failure <= 6; failure += 1) {
+    const count = children.length;
+    children.at(-1).emit("close", 1);
+    const delay = Math.min(...timers.delays().filter((value) => value < 60000));
+    waits.push(delay);
+    timers.advance(delay - 1);
+    assert.equal(children.length, count, "doesn't restart early");
+    timers.advance(1);
+    assert.equal(children.length, count + 1);
+  }
+  assert.deepEqual(waits, [1000, 2000, 4000, 8000, 30000, 30000]);
+  assert.equal(helper.status.tap, false);
+  assert.equal(helper.status.message, "Dictation hotkey unavailable — restart Ember");
+  assert.equal(statuses.at(-1).tap, false);
+  // A helper status line doesn't hide the problem until the helper has stayed up.
+  children.at(-1).stdout.write('{"event":"status","accessibility":true,"tap":true}\n');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(helper.status.tap, false);
+  // The dictation state is re-sent to every restarted helper.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(children.at(-1).sent.some((command) => command.cmd === "setDictating" && command.active === true));
+
+  // Sixty seconds of uptime clears the failure count.
+  timers.advance(60000);
+  assert.equal(helper.status.tap, true);
+  assert.equal(helper.status.message, undefined);
+  children.at(-1).emit("close", 1);
+  assert.equal(Math.min(...timers.delays()), 1000);
+  helper.stop();
+  timers.advance(120000);
+  assert.equal(children.length, 7, "no restart after stop");
+});
+
+test("a hung Parakeet transcription times out and kills the worker", async () => {
+  const { LiveParakeetTranscriber } = require("../src/live-transcription");
+  const timers = fakeTimers();
+  let killed = 0;
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill() {
+      killed += 1;
+      setImmediate(() => child.emit("close", null));
+    },
+  });
+  child.stdin.resume();
+  const transcriber = new LiveParakeetTranscriber({ app: { isPackaged: false, getAppPath: () => "/ember" }, modelPath: "/model", spawnImpl: () => child, timers });
+  let exits = 0;
+  transcriber.onExit = () => {
+    exits += 1;
+  };
+  const started = transcriber.start();
+  child.stdout.write('{"ready":true}\n');
+  await started;
+
+  // Ten seconds of audio: the limit is max(20 s, 3 × audio length) = 30 s.
+  const result = transcriber.transcribe(new Float32Array(16000 * 10));
+  const rejected = assert.rejects(result, /Transcription timed out/);
+  await new Promise((resolve) => setImmediate(resolve));
+  timers.advance(29999);
+  assert.equal(killed, 0);
+  timers.advance(1);
+  await rejected;
+  assert.equal(killed, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(exits, 1, "the service hears that the worker is gone");
+
+  // Short clips still get 20 s.
+  const second = new LiveParakeetTranscriber({ app: { isPackaged: false, getAppPath: () => "/ember" }, modelPath: "/model", spawnImpl: () => child, timers });
+  second.child = child;
+  const quick = second.transcribe(new Float32Array(1600));
+  const quickRejected = assert.rejects(quick, /Transcription timed out/);
+  await new Promise((resolve) => setImmediate(resolve));
+  timers.advance(19999);
+  assert.equal(killed, 1);
+  timers.advance(1);
+  await quickRejected;
+});
+
+test("restarts the warm dictation model as soon as its worker exits", async () => {
+  const created = [];
+  const service = new TranscriberService({
+    createTranscriber: (model) => {
+      const transcriber = {
+        model: model.id,
+        child: null,
+        stopped: false,
+        start: async () => {
+          transcriber.child = {};
+        },
+        stop: async () => {
+          transcriber.stopped = true;
+          transcriber.child = null;
+        },
+      };
+      created.push(transcriber);
+      return transcriber;
+    },
+  });
+  const parakeet = { id: "parakeet" };
+  const loading = [];
+  service.on("loading", (model) => loading.push(model.id));
+  await service.keepWarm(parakeet);
+  assert.equal(created.length, 1);
+  assert.equal(service.isLoading(parakeet), false);
+
+  created[0].child = null;
+  created[0].onExit();
+  assert.equal(created.length, 2, "restarted right away, not on the next press");
+  assert.deepEqual(loading, ["parakeet"]);
+  assert.equal(service.isLoading(parakeet), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(service.isLoading(parakeet), false);
+  assert.equal(await service.acquire(parakeet), created[1]);
+  await service.release(parakeet);
+
+  // A model that isn't kept warm isn't restarted.
+  const meeting = { id: "meeting" };
+  await service.acquire(meeting);
+  created.at(-1).child = null;
+  created.at(-1).onExit();
+  assert.equal(created.length, 3);
+  await service.stopAll();
+});

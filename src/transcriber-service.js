@@ -1,10 +1,15 @@
+const { EventEmitter } = require("node:events");
+
 // Shares one running transcriber per model between meeting recording and dictation, and keeps
 // the dictation model loaded so a hotkey press doesn't wait for the model to start.
-class TranscriberService {
+// Emits "loading" (model) while the warm model reloads after its worker exited.
+class TranscriberService extends EventEmitter {
   constructor({ createTranscriber }) {
+    super();
     this.createTranscriber = createTranscriber;
     this.entries = new Map();
     this.warmModelId = null;
+    this.lastReloadAt = -Infinity;
   }
 
   #isRunning(transcriber) {
@@ -20,6 +25,8 @@ class TranscriberService {
     if (!entry) {
       const transcriber = this.createTranscriber(model);
       entry = { transcriber, users: 0, ready: false, starting: null };
+      const created = entry;
+      transcriber.onExit = () => this.#exited(model, created);
       entry.starting = transcriber.start().then(
         () => {
           entry.ready = true;
@@ -39,6 +46,27 @@ class TranscriberService {
       throw error;
     }
     return entry.transcriber;
+  }
+
+  // True while this model's worker is starting, e.g. right after a crash.
+  isLoading(model) {
+    const entry = model && this.entries.get(model.id);
+    return Boolean(entry && !entry.ready);
+  }
+
+  // A warm worker that crashed is reloaded right away, so the next press doesn't wait for it.
+  // Only one that had loaded before: a worker failing to start isn't retried in a loop.
+  #exited(model, entry) {
+    if (this.entries.get(model.id) !== entry) return;
+    this.entries.delete(model.id);
+    if (!entry.ready || model.id !== this.warmModelId) return;
+    // A worker that keeps crashing right after loading waits for the next press instead.
+    if (Date.now() - this.lastReloadAt < 10000) return;
+    this.lastReloadAt = Date.now();
+    this.emit("loading", model);
+    this.acquire(model)
+      .then(() => this.release(model))
+      .catch((error) => console.error("Could not reload the dictation model:", error.message));
   }
 
   async release(model) {
