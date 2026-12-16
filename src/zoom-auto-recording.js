@@ -15,6 +15,10 @@ class ZoomAutoRecordingController {
     onStart,
     onStop,
     onState = () => {},
+    // Whether a live speech model is installed. Without one a detected call isn't recorded; the user
+    // is told once per call (onModelMissing) and auto-record stays on for when a model arrives.
+    isModelReady = () => true,
+    onModelMissing = () => {},
     setTimer = setTimeout,
     clearTimer = clearTimeout,
     startDelayMs = DEFAULT_START_DELAY_MS,
@@ -27,6 +31,8 @@ class ZoomAutoRecordingController {
     this.onStart = onStart;
     this.onStop = onStop;
     this.onState = onState;
+    this.isModelReady = isModelReady;
+    this.onModelMissing = onModelMissing;
     this.setTimer = setTimer;
     this.clearTimer = clearTimer;
     this.startDelayMs = startDelayMs;
@@ -38,6 +44,7 @@ class ZoomAutoRecordingController {
     this.meetingOpen = false;
     this.meetingActive = false;
     this.suppressed = false;
+    this.waitingForModel = false;
     this.startTimer = null;
     this.stopTimer = null;
     this.startInFlight = false;
@@ -57,6 +64,7 @@ class ZoomAutoRecordingController {
             ? "stop"
             : null,
       suppressed: this.suppressed,
+      waitingForModel: this.waitingForModel,
       recordingOrigin: this.getRecordingOrigin() || null,
     };
   }
@@ -75,7 +83,10 @@ class ZoomAutoRecordingController {
     this.meetingOpen = Boolean(this.zoom.open || this.call?.live);
     this.meetingActive = Boolean(this.zoom.active || this.call?.active);
     if (this.meetingOpen) this.lastSource = this.source();
-    if (!this.meetingOpen) this.suppressed = false;
+    if (!this.meetingOpen) {
+      this.suppressed = false;
+      this.waitingForModel = false;
+    }
     this.reconcile();
   }
 
@@ -135,10 +146,12 @@ class ZoomAutoRecordingController {
     }
 
     const phase = this.getPhase();
+    // A model installed during the call (refreshRuntimeSettings calls settingsChanged) lets it start.
+    if (this.waitingForModel && this.isModelReady()) this.waitingForModel = false;
     if (this.meetingOpen) {
       this.cancelStop();
-      if (!this.meetingActive || phase !== "idle") this.cancelStart();
-      if (this.meetingActive && phase === "idle" && !this.startTimer && !this.startInFlight) {
+      if (!this.meetingActive || phase !== "idle" || this.waitingForModel) this.cancelStart();
+      if (this.meetingActive && phase === "idle" && !this.waitingForModel && !this.startTimer && !this.startInFlight) {
         this.startTimer = this.setTimer(() => void this.runStart(), this.startDelayMs);
       }
     } else {
@@ -166,6 +179,12 @@ class ZoomAutoRecordingController {
       !this.meetingActive ||
       this.getPhase() !== "idle"
     ) {
+      this.reconcile();
+      return;
+    }
+    if (!this.isModelReady()) {
+      this.waitingForModel = true;
+      this.onModelMissing(this.source());
       this.reconcile();
       return;
     }

@@ -67,7 +67,7 @@ const { styleFor } = require("./dictation-style");
 const { HotkeyHelper, hotkeyHelperPath, hotkeyLabel, normalizeHotkey } = require("./hotkey");
 const { transcribeLocally } = require("./transcription");
 const { NotionSync } = require("./notion-sync");
-const { aiCatalogForPlatform, AI_MODELS_DIR, ModelManager, SUPPORT_DIR, catalogTargetPath, downloadVerified } = require("./model-manager");
+const { aiCatalogForPlatform, AI_MODELS_DIR, ModelManager, SUPPORT_DIR, catalogForPlatform, catalogTargetPath, downloadVerified } = require("./model-manager");
 const { LocalAI } = require("./local-ai");
 const AI_CATALOG = aiCatalogForPlatform();
 const { windowsAiRuntimePath, windowsAiServer } = require("./windows-ai");
@@ -101,6 +101,7 @@ const { detectTranscriptionModels } = require("./transcription-models");
 const { segmentSpeaker, ZoomAccessibilityObserver } = require("./zoom-accessibility");
 const { ZoomAutoRecordingController } = require("./zoom-auto-recording");
 const { CallTracker } = require("./call-detection");
+const { SegmentQueue } = require("./segment-queue");
 const { TrayIcon } = require("./tray-icon");
 const { Updater } = require("./updater");
 
@@ -381,7 +382,7 @@ const transcribers = new TranscriberService({
 });
 let notionSync = null;
 let library = null;
-const modelManager = new ModelManager();
+const modelManager = new ModelManager({ catalog: catalogForPlatform() });
 const notionConnect = new NotionConnect({
   openExternal: (url) => shell.openExternal(url),
   getAuth: () => ({ method: settings?.notionAuth, composioAccount: settings?.notionComposioAccount }),
@@ -1073,6 +1074,7 @@ function modelListState() {
         realtime: entry.realtime,
         sizeLabel: entry.sizeLabel,
         detail: entry.detail,
+        recommended: Boolean(entry.recommended),
         installedModelId: installed?.id || null,
         progress: modelManager.status(entry.id),
       };
@@ -1140,6 +1142,11 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
   if (phase !== "idle") return false;
   setStatus("starting", "Requesting permissions…");
   let recording;
+  let transcriberLoad = null;
+  let capturing = false;
+  // On Windows capture starts while the model (and the voice model) load; segments wait in the
+  // recording's queue meanwhile, so the first words of a call aren't lost to a cold start.
+  const loadWhileRecording = process.platform === "win32";
   try {
     const permissions = await requestRequiredPermissions({ showResult: false });
     if (permissions.microphone !== "granted") throw new Error("Microphone permission was denied.");
@@ -1151,8 +1158,13 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     }
     if (transcriptionModel.realtime) {
       setStatus("starting", `Loading ${transcriptionModel.label}…`);
-      liveTranscriber = await transcribers.acquire(transcriptionModel);
-      liveTranscriberModel = transcriptionModel;
+      transcriberLoad = transcribers.acquire(transcriptionModel).then((transcriber) => {
+        liveTranscriber = transcriber;
+        liveTranscriberModel = transcriptionModel;
+        return transcriber;
+      });
+      transcriberLoad.catch(() => {});
+      if (!loadWhileRecording) await transcriberLoad;
     }
 
     const startedAt = new Date();
@@ -1170,13 +1182,18 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
       transcriptionModel,
       speakerName: settings.speakerName,
       transcriptSegments: [],
-      transcriptionQueue: Promise.resolve(),
+      transcriberReady: transcriberLoad,
+      // Live segments waiting for the model. Capped on Windows, where capture starts before it loads.
+      segmentQueue: new SegmentQueue({
+        cap: loadWhileRecording ? 120 : Infinity,
+        onDrop: (count) => console.warn(`Live transcription fell behind: dropped the oldest queued segment (${count} so far)`),
+      }),
       userNotes: "",
       privateSpeech: [],
       slides: [],
       screenWatcher: null,
       inPerson,
-      speakerTracker: settings.speakerSeparation && (await ensureVoiceModel()) ? new SpeakerTracker({ known: voiceBank ? await voiceBank.list() : [], ...(inPerson ? { threshold: SAME_SPEAKER_IN_ROOM } : {}) }) : null,
+      speakerTracker: !loadWhileRecording && settings.speakerSeparation && (await ensureVoiceModel()) ? new SpeakerTracker({ known: voiceBank ? await voiceBank.list() : [], ...(inPerson ? { threshold: SAME_SPEAKER_IN_ROOM } : {}) }) : null,
       // Your own voice, learned from the microphone on normal calls so in-person meetings can name you.
       selfVoice: { sum: null, seconds: 0 },
       // Lines dictated into the call ("action item …"), kept apart from what's typed in Your notes.
@@ -1185,6 +1202,12 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
       nudges: new NudgeScheduler({ frequency: settings.liveNudgeFrequency, startedAt: startedAt.getTime() }),
     };
     currentRecording = recording;
+    if (loadWhileRecording && settings.speakerSeparation) {
+      void ensureVoiceModel().then(async (ready) => {
+        if (!ready || currentRecording !== recording || recording.speakerTracker) return;
+        recording.speakerTracker = new SpeakerTracker({ known: voiceBank ? await voiceBank.list() : [], ...(inPerson ? { threshold: SAME_SPEAKER_IN_ROOM } : {}) });
+      }).catch((error) => console.error("Speaker separation unavailable for this call:", error.message));
+    }
     if (settings.aiLocal && settings.aiKey) void localAI?.warm();
     recorderWindow.webContents.send("meeting:reset", recording.startedAt.getTime());
     startScreenWatcher(recording);
@@ -1200,21 +1223,29 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
       microphoneLabel: settings.microphoneLabel,
       mappedSystemOutputLabel: settings.mappedSystemOutputLabel,
     });
+    capturing = true;
+    if (transcriberLoad && loadWhileRecording && !liveTranscriber) {
+      setStatus("starting", `Recording · loading ${transcriptionModel.label}…`);
+      await transcriberLoad;
+    }
     setStatus("recording", `Recording with ${transcriptionModel.label}`);
     notify(
       origin === "zoom-auto" ? `${callApp} call detected` : "Ember",
       origin === "zoom-auto"
         ? "Recording and live transcription started automatically."
         : inPerson
-          ? recording.speakerTracker
+          ? recording.speakerTracker || (loadWhileRecording && settings.speakerSeparation)
             ? "In-person meeting started. Everyone in the room is told apart by voice."
             : "In-person meeting started. Turn on speaker separation in Settings → Meetings to tell people apart."
           : "Recording and live transcription started.",
     );
     return true;
   } catch (error) {
+    if (capturing) await sendRecorderCommand("stop").catch(() => {});
     if (recording?.stream) recording.stream.destroy();
     if (recording?.audioPath) await fsp.rm(recording.audioPath, { force: true });
+    // A model still loading is released once it's loaded, so it isn't left held.
+    await transcriberLoad?.catch(() => {});
     await releaseLiveTranscriber();
     currentRecording = null;
     setStatus("idle", "Ready");
@@ -1259,7 +1290,7 @@ async function stopRecording({ reason = "manual" } = {}) {
   recording.screenWatcher?.stop();
   try {
     await sendRecorderCommand("stop");
-    await recording.transcriptionQueue;
+    await recording.segmentQueue.idle();
     await releaseLiveTranscriber();
     await closeStream(recording.stream);
     recording.endedAt = new Date();
@@ -1762,6 +1793,9 @@ async function createRecorderWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // The recorder lives in this window; on Windows a hidden window's timers would otherwise be
+      // throttled, delaying live transcription segments.
+      ...(process.platform === "win32" ? { backgroundThrottling: false } : {}),
     },
   });
   await recorderWindow.loadFile(path.join(RENDERER_DIR, "index.html"));
@@ -1895,7 +1929,7 @@ ipcMain.handle(
     const recording = currentRecording;
     if (
       !recording ||
-      !liveTranscriber ||
+      !(liveTranscriber || recording.transcriberReady) ||
       !["starting", "recording", "stopping"].includes(phase)
     ) {
       return false;
@@ -1906,7 +1940,10 @@ ipcMain.handle(
     const samples = new Float32Array(chunk);
     // Your microphone while you were dictating or asking privately isn't part of the call.
     if (source === "microphone" && recording.privateSpeech.some((window) => endedAt > window.start && startedAt < window.end)) return false;
-    recording.transcriptionQueue = recording.transcriptionQueue.then(async () => {
+    return recording.segmentQueue.push(async () => {
+      // Waits here while the model is still loading (Windows starts capture first).
+      const transcriber = liveTranscriber || (await recording.transcriberReady);
+      if (!transcriber) return;
       const seconds = samples.length / 16000;
       // The other side's voice print is taken alongside transcription, to tell people apart.
       // In a room the microphone hears everyone; on a call it's you, and that's how your voice is learned.
@@ -1914,7 +1951,7 @@ ipcMain.handle(
       const learnSelf = source === "microphone" && !recording.inPerson && voiceEmbedder && recording.speakerTracker && seconds >= 2;
       const wantsVoice = (source === "system" || roomVoice || learnSelf) && voiceEmbedder && recording.speakerTracker && seconds >= 1;
       const [rawText, embedding] = await Promise.all([
-        liveTranscriber.transcribe(samples),
+        transcriber.transcribe(samples),
         wantsVoice ? voiceEmbedder.embed(samples).catch(() => null) : null,
       ]);
       const text = applyDictionary(rawText.trim(), settings.dictionaryEntries);
@@ -1963,10 +2000,20 @@ ipcMain.handle(
       scheduleLiveSummary();
       void maybeNudge();
     });
-    await recording.transcriptionQueue;
-    return true;
   },
 );
+
+// A call was detected but there's no speech model to transcribe it. Auto-record stays on.
+function notifyModelMissing() {
+  console.warn("Call detected with no speech model installed; not recording.");
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({
+    title: "Ember",
+    body: "Ember heard a call but no speech model is installed — open Ember to download Parakeet (≈ 650 MB)",
+  });
+  notification.on("click", () => void showSettingsWindow("transcription"));
+  notification.show();
+}
 
 // The notes template for the call in progress ("auto" follows the setting and the calendar title).
 ipcMain.handle("meeting:template", async (_event, id) => {
@@ -4636,6 +4683,9 @@ app.whenReady().then(async () => {
     onStart: () => startRecording({ origin: "zoom-auto" }),
     onStop: () => stopRecording({ reason: "zoom-auto" }),
     onState: publishZoomAutomationState,
+    ...(process.platform === "win32"
+      ? { isModelReady: () => Boolean(activeTranscriptionModel()), onModelMissing: notifyModelMissing }
+      : {}),
   });
   zoomObserver = new ZoomAccessibilityObserver({
     app,

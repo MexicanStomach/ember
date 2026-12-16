@@ -25,9 +25,70 @@ internal static class AudioApps
         try {using var process=Process.GetProcessById(checked((int)pid));return process.ProcessName.ToLowerInvariant();}
         catch {return null;}
     }
+
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct ProcessEntry32
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public nint th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=260)] public string szExeFile;
+    }
+    const uint TH32CS_SNAPPROCESS=0x00000002;
+    [DllImport("kernel32.dll",SetLastError=true)] static extern nint CreateToolhelp32Snapshot(uint flags,uint processId);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool Process32FirstW(nint snapshot,ref ProcessEntry32 entry);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool Process32NextW(nint snapshot,ref ProcessEntry32 entry);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool CloseHandle(nint handle);
+
+    // Helper processes whose audio belongs to the app that started them: new Teams plays and records
+    // through msedgewebview2 and ms-teams_modulehost, so their sessions are reported as ms-teams.
+    static readonly HashSet<string> Hosted=["msedgewebview2","ms-teams_modulehost"];
+    static readonly HashSet<string> Owners=["ms-teams","teams","zoom"];
+
+    // Every process's parent and lower-case name (without .exe), from one Toolhelp snapshot.
+    static Dictionary<uint,(uint parent,string name)> ProcessTree()
+    {
+        var tree=new Dictionary<uint,(uint parent,string name)>();
+        var snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+        if(snapshot==-1||snapshot==0)return tree;
+        try {
+            var entry=new ProcessEntry32{dwSize=(uint)Marshal.SizeOf<ProcessEntry32>()};
+            if(!Process32FirstW(snapshot,ref entry))return tree;
+            do {
+                var name=entry.szExeFile??"";
+                if(name.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))name=name[..^4];
+                tree[entry.th32ProcessID]=(entry.th32ParentProcessID,name.ToLowerInvariant());
+            } while(Process32NextW(snapshot,ref entry));
+        } finally {CloseHandle(snapshot);}
+        return tree;
+    }
+
+    // The meeting app a hosted helper belongs to, walking up its parents; otherwise its own name.
+    static string OwnerName(uint pid,string name,ref Dictionary<uint,(uint parent,string name)>? tree)
+    {
+        if(!Hosted.Contains(name))return name;
+        tree??=ProcessTree();
+        var seen=new HashSet<uint>{pid};
+        var current=pid;
+        for(int depth=0;depth<8&&tree.TryGetValue(current,out var node);depth++)
+        {
+            var parent=node.parent;
+            if(parent==0||!seen.Add(parent)||!tree.TryGetValue(parent,out var parentNode))break;
+            if(Owners.Contains(parentNode.name))return parentNode.name;
+            current=parent;
+        }
+        return name;
+    }
     static List<AppState> Snapshot()
     {
         var apps=new Dictionary<string,AppState>();
+        Dictionary<uint,(uint parent,string name)>? tree=null;
         using var devices=new MMDeviceEnumerator();
         foreach(var flow in new[]{DataFlow.Capture,DataFlow.Render})
         foreach(var device in devices.EnumerateAudioEndPoints(flow,DeviceState.Active))
@@ -39,8 +100,10 @@ internal static class AudioApps
                 {
                     using var session=sessions[index];
                     if(session.State!=AudioSessionState.AudioSessionStateActive)continue;
-                    var name=ProcessName(session.GetProcessID);
+                    var pid=session.GetProcessID;
+                    var name=ProcessName(pid);
                     if(name==null)continue;
+                    name=OwnerName(pid,name,ref tree);
                     if(!apps.TryGetValue(name,out var app))apps[name]=app=new AppState{bundleId="windows:"+name,name=name};
                     if(flow==DataFlow.Capture)app.input=true;else app.output=true;
                 }
