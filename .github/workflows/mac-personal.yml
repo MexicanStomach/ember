@@ -1,0 +1,62 @@
+name: Mac personal build
+# Unsigned (ad-hoc) Apple Silicon build of the personal branch for one MacBook. No notarization, no Ember Drive.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['scripts/personal-mac-config.js', '.github/workflows/mac-personal.yml']
+  push:
+    branches: ['personal']
+    paths: ['src/**', 'renderer/**', 'native/hotkey/**', 'native/calendar/**', 'native/extract/**', 'native/grab/**', 'native/record/**', 'native/screens/**', 'native/zoom-observer/**', 'native/parakeet-worker/**', 'package*.json', 'scripts/personal-mac-config.js', '.github/workflows/mac-personal.yml']
+concurrency:
+  group: mac-personal-${{ github.ref_name }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  mac-dmg:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.14'
+      - run: npm ci
+      - run: npm run build:renderer
+      - name: Build transcription worker
+        run: npm run build:worker
+      - name: Build Swift helpers
+        run: |
+          npm run build:zoom-observer
+          npm run build:hotkey
+          npm run build:calendar
+          npm run build:extract
+          npm run build:screens
+          npm run build:grab
+          npm run build:record
+      - name: Unit tests
+        run: node --test "test/**/*.test.js"
+        continue-on-error: true
+      - name: Package ad-hoc signed DMG
+        run: |
+          node scripts/personal-mac-config.js > dist-personal-mac.json
+          npx --no-install electron-builder --mac --arm64 --publish never --config dist-personal-mac.json
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Verify app signature and bundle
+        run: |
+          app=$(ls -d dist/mac-arm64/*.app | head -1)
+          codesign --verify --deep --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -E 'Signature|Identifier'
+          test -x "$app/Contents/Resources/bin/meeting-notes-parakeet-worker"
+          test -x "$app/Contents/Resources/bin/meeting-notes-hotkey"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ember-mac-personal-arm64
+          path: |
+            dist/*.dmg
+            dist/*-mac.zip
+          if-no-files-found: error
