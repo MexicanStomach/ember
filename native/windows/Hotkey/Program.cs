@@ -111,6 +111,7 @@ internal static class Program
     static readonly Forms.Control Dispatcher = new();
     static int hookCalls;
     static bool hookFailed;
+    static long lastReinstallAt = long.MinValue / 2;
     static void Emit(object value) => OutputQueue.Enqueue(JsonSerializer.Serialize(value));
     static void Event(string name, string? slot = null) => Emit(new { @event = name, hotkey = slot });
 
@@ -197,7 +198,21 @@ internal static class Program
         for (int vk = 8; vk < 255; vk++) if ((GetAsyncKeyState(vk) & 1) != 0) typed = true;
         bool missed = typed && hookCalls == 0;
         hookCalls = 0;
-        if (hook == 0 || missed) ReinstallHook();
+        // UIPI keeps keys typed into an elevated window from a non-elevated hook; that isn't a lost hook.
+        if (missed && !SelfElevated && ForegroundElevated()) missed = false;
+        if (hook != 0 && !missed) return;
+        // At most once per 30 s, so a hook that keeps looking lost isn't torn down every tick.
+        long now = Environment.TickCount64;
+        if (now - lastReinstallAt < 30000) return;
+        lastReinstallAt = now;
+        ReinstallHook();
+    }
+    static bool ForegroundElevated()
+    {
+        try {
+            GetWindowThreadProcessId(GetForegroundWindow(), out var pid);
+            return pid != 0 && IsElevated(pid);
+        } catch (Exception e) { Console.Error.WriteLine($"Elevation check: {e.Message}"); return false; }
     }
     static void ReinstallHook()
     {
