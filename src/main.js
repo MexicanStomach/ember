@@ -71,7 +71,7 @@ const { aiCatalogForPlatform, AI_MODELS_DIR, ModelManager, SUPPORT_DIR, catalogT
 const { LocalAI } = require("./local-ai");
 const AI_CATALOG = aiCatalogForPlatform();
 const { windowsAiRuntimePath, windowsAiServer } = require("./windows-ai");
-const { TEMPLATES, templateFor } = require("./note-templates");
+const { allTemplates, templateFor } = require("./note-templates");
 const { callNoteCommand } = require("./call-notes");
 const { DictionarySuggestions } = require("./dictionary-suggestions");
 const { ClipboardHistory } = require("./clipboard-history");
@@ -1338,7 +1338,7 @@ async function finishMeeting(recording, onProgress) {
       ...recording,
       slides,
       title: recording.calendar?.title || "",
-      template: templateFor({ chosen: recording.template, setting: settings.noteTemplate, title: recording.calendar?.title || "" }),
+      template: templateFor({ chosen: recording.template, setting: settings.noteTemplate, title: recording.calendar?.title || "", custom: settings.customTemplates }),
       userNotes: [recording.userNotes, ...(recording.voiceNotes || [])].filter((line) => String(line || "").trim()).join("\n"),
       attendees,
       writeNote: !notionOnly || !notionReady(),
@@ -1960,10 +1960,12 @@ ipcMain.handle(
 // The notes template for the call in progress ("auto" follows the setting and the calendar title).
 ipcMain.handle("meeting:template", async (_event, id) => {
   if (!currentRecording) return null;
-  currentRecording.template = TEMPLATES.some((template) => template.id === id) ? id : "auto";
+  currentRecording.template = allTemplates(settings.customTemplates).some((template) => template.id === id) ? id : "auto";
   return currentRecording.template;
 });
-ipcMain.handle("templates:list", () => TEMPLATES.map(({ id, label, sections }) => ({ id, label, sections })));
+ipcMain.handle("templates:list", () =>
+  allTemplates(settings.customTemplates).map(({ id, label, sections, guide, custom }) => ({ id, label, sections, instructions: custom ? guide : "", custom: Boolean(custom) })),
+);
 
 // What you type in "Your notes" during a call; expanded with the transcript when it ends.
 ipcMain.handle("meeting:user-notes", async (_event, text) => {

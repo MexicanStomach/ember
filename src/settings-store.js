@@ -6,6 +6,8 @@ const { hotkeyLabel, normalizeHotkey } = require("./hotkey");
 const { normalizeDictionary } = require("./dictionary");
 const { PRESETS: STYLE_PRESETS, normalizeStyleRules } = require("./dictation-style");
 const { normalizeSnippets } = require("./snippets");
+const { normalizeCustomTemplates } = require("./note-templates");
+const { valuesToRecords } = require("./sync/merge");
 
 const DEFAULT_OPENROUTER_MODEL = "openai/gpt-5.6-luna";
 const NOTES_DESTINATIONS = ["folder", "notion", "both"];
@@ -134,6 +136,7 @@ class SettingsStore {
       liveNudges: this.data.liveNudges ?? true,
       aiProvider: this.data.aiProvider === "local" ? "local" : "openrouter",
       noteTemplate: this.data.noteTemplate || "auto",
+      customTemplates: normalizeCustomTemplates(this.data.customTemplates),
       localAiModelId: this.data.localAiModelId || "gemma-4-e2b-text",
       liveNudgeFrequency: ["often", "normal", "rarely"].includes(this.data.liveNudgeFrequency) ? this.data.liveNudgeFrequency : "normal",
       speakerSeparation: this.data.speakerSeparation ?? true,
@@ -218,6 +221,7 @@ class SettingsStore {
       liveNudges: runtime.liveNudges,
       aiProvider: runtime.aiProvider,
       noteTemplate: runtime.noteTemplate,
+      customTemplates: runtime.customTemplates,
       localAiModelId: runtime.localAiModelId,
       liveNudgeFrequency: runtime.liveNudgeFrequency,
       learnZoomVoices: runtime.learnZoomVoices,
@@ -299,7 +303,17 @@ class SettingsStore {
     if (typeof update.captureSharedScreens === "boolean") this.data.captureSharedScreens = update.captureSharedScreens;
     if (typeof update.liveNudges === "boolean") this.data.liveNudges = update.liveNudges;
     if (["local", "openrouter"].includes(update.aiProvider)) this.data.aiProvider = update.aiProvider;
-    if (typeof update.noteTemplate === "string" && /^[a-z-]{2,20}$/.test(update.noteTemplate)) this.data.noteTemplate = update.noteTemplate;
+    if (typeof update.noteTemplate === "string" && /^[a-z0-9-]{2,40}$/.test(update.noteTemplate)) this.data.noteTemplate = update.noteTemplate;
+    if (update.customTemplates && typeof update.customTemplates === "object") {
+      // Changed templates get a new timestamp and removed ones become tombstones, for sync.
+      const values = {};
+      for (const [id, template] of Object.entries(normalizeCustomTemplates(update.customTemplates))) {
+        if (template.deleted) continue;
+        const { updatedAt: _updatedAt, ...value } = template;
+        values[id] = value;
+      }
+      this.data.customTemplates = valuesToRecords(values, normalizeCustomTemplates(this.data.customTemplates), Date.now());
+    }
     if (typeof update.localAiModelId === "string" && /^[a-z0-9.-]{1,60}$/.test(update.localAiModelId)) this.data.localAiModelId = update.localAiModelId;
     if (["often", "normal", "rarely"].includes(update.liveNudgeFrequency)) this.data.liveNudgeFrequency = update.liveNudgeFrequency;
     if (typeof update.whatsNewSeen === "string") this.data.whatsNewSeen = update.whatsNewSeen.slice(0, 20);
@@ -344,6 +358,19 @@ class SettingsStore {
       this.defaults.openRouterKey = "";
     }
 
+    await this.#write();
+    return this.publicState();
+  }
+
+  /** Takes the merged result from sync as is: it already has its own timestamps and tombstones. */
+  async applySync({ dictionary, customTemplates } = {}) {
+    if (Array.isArray(dictionary)) this.data.dictionary = normalizeDictionary(dictionary);
+    if (customTemplates && typeof customTemplates === "object") this.data.customTemplates = normalizeCustomTemplates(customTemplates);
+    await this.#write();
+    return this.publicState();
+  }
+
+  async #write() {
     await fs.mkdir(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
     const temporaryPath = `${this.filePath}.tmp`;
     await fs.writeFile(temporaryPath, `${JSON.stringify(this.data, null, 2)}\n`, {
@@ -351,7 +378,6 @@ class SettingsStore {
       mode: 0o600,
     });
     await fs.rename(temporaryPath, this.filePath);
-    return this.publicState();
   }
 }
 

@@ -108,6 +108,7 @@ function getSettings(overrides = {}) {
     liveNudgeFrequency: overrides.liveNudgeFrequency || "normal",
     aiProvider: overrides.aiProvider === "local" ? "local" : "openrouter",
     noteTemplate: overrides.noteTemplate || "auto",
+    customTemplates: overrides.customTemplates || {},
     localAiModelId: overrides.localAiModelId || "gemma-4-e2b-text",
     learnZoomVoices: overrides.learnZoomVoices ?? true,
     notionDataSourceId: overrides.notionDataSourceId || process.env.NOTION_DATA_SOURCE_ID || "",

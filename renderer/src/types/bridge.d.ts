@@ -171,6 +171,23 @@ export interface DictionarySuggestion {
   calls: number
 }
 
+export interface CustomTemplate {
+  id: string
+  name?: string
+  instructions?: string
+  sections?: string[]
+  updatedAt: number
+  deleted?: boolean
+}
+
+export interface NoteTemplateInfo {
+  id: string
+  label: string
+  sections: string[]
+  instructions?: string
+  custom?: boolean
+}
+
 export interface SettingsState {
   notesDir: string
   speakerName: string
@@ -202,6 +219,7 @@ export interface SettingsState {
   liveNudges?: boolean
   aiProvider?: "openrouter" | "local"
   noteTemplate?: string
+  customTemplates?: Record<string, CustomTemplate>
   localAiModelId?: string
   aiReady?: boolean
   aiLocal?: boolean
@@ -834,7 +852,7 @@ export interface MeetingRecorderBridge {
   removeAiModel(id: string): Promise<AiModelState>
   onAiModelProgress(handler: (progress: ModelProgress) => void): void
   onAiModelsChanged(handler: (state: AiModelState) => void): void
-  noteTemplates(): Promise<{ id: string; label: string; sections: string[] }[]>
+  noteTemplates(): Promise<NoteTemplateInfo[]>
   setMeetingTemplate(id: string): Promise<string | null>
   connectState(): Promise<ConnectState>
   installCli(): Promise<ConnectState>
