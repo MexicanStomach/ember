@@ -202,3 +202,23 @@ test("while the Drive folder is missing, notes go to the previous local folder",
   const elsewhere = path.join(path.sep, "home", "other");
   assert.equal(effectiveNotesDir({ notesDir: elsewhere, sync }, () => false), elsewhere);
 });
+
+test("the second device to turn sync on keeps both devices' heardAs and doesn't bring back deleted terms", async (t) => {
+  const root = tempDir("sync-root-");
+  const pc = await device(root, "pc", { dictionary: [{ term: "Priya", heardAs: ["pre ya"] }, { term: "Zed", heardAs: [] }] });
+  const mac = await device(root, "mac", { dictionary: [{ term: "Priya", heardAs: ["pria"] }, { term: "Zed", heardAs: ["zedd"] }] });
+  t.after(() => {
+    pc.sync.stop();
+    mac.sync.stop();
+  });
+  await pc.sync.configure({ enabled: true, root });
+  await settle(pc);
+  await pc.store.save({ dictionary: [{ term: "Priya", heardAs: ["pre ya", "preeya"] }] });
+  pc.sync.localChanged("dictionary");
+  await settle(pc);
+  await mac.sync.configure({ enabled: true, root });
+  await settle(pc, mac);
+  for (const each of [pc, mac]) {
+    assert.deepEqual(each.store.runtime().dictionary, [{ term: "Priya", heardAs: ["pre ya", "preeya", "pria"] }]);
+  }
+});

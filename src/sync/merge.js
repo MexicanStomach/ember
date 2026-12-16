@@ -11,12 +11,24 @@ function usable(record) {
   return record && typeof record === "object" && Number.isFinite(record.updatedAt);
 }
 
-/** perDevice: [{deviceId, records: {key: {updatedAt, deleted?, ...}}}] → the merged records. */
+const MAX_HEARD_AS = 12;
+
+/**
+ * perDevice: [{deviceId, records: {key: {updatedAt, deleted?, ...}}}] → the merged records.
+ * A first-sync seed (updatedAt 0) always loses to a real edit or deletion, but the heardAs
+ * variants it carries are added to the winner (case-insensitive, at most 12), so the second
+ * device to turn sync on doesn't wipe the first one's variants, nor lose its own.
+ */
 function mergeRecords(perDevice = []) {
   const winners = new Map();
+  const seeds = new Map();
   for (const { deviceId = "", records } of perDevice) {
     for (const [key, record] of Object.entries(records || {})) {
       if (!usable(record)) continue;
+      if (record.updatedAt === 0 && !record.deleted && Array.isArray(record.heardAs)) {
+        if (!seeds.has(key)) seeds.set(key, []);
+        seeds.get(key).push({ deviceId: String(deviceId), record });
+      }
       const current = winners.get(key);
       if (
         !current ||
@@ -28,8 +40,33 @@ function mergeRecords(perDevice = []) {
     }
   }
   const merged = {};
-  for (const key of [...winners.keys()].sort()) merged[key] = { ...winners.get(key).record };
+  for (const key of [...winners.keys()].sort()) {
+    const winner = winners.get(key);
+    merged[key] = { ...winner.record };
+    if (!winner.record.deleted && seeds.has(key)) unionSeeds(merged[key], winner, seeds.get(key));
+  }
   return merged;
+}
+
+// Adds seeds' heardAs to the winner, larger deviceId first so every device gets the same list.
+// When that adds anything the result is stamped just after the winner, so the device that
+// republishes it wins over the winner's own copy and every device ends up with the union.
+function unionSeeds(record, winner, seeds) {
+  const heardAs = Array.isArray(record.heardAs) ? [...record.heardAs] : [];
+  const seen = new Set(heardAs.map((variant) => String(variant).toLowerCase()));
+  const before = heardAs.length;
+  const others = seeds.filter((seed) => seed.record !== winner.record).sort((a, b) => (a.deviceId < b.deviceId ? 1 : a.deviceId > b.deviceId ? -1 : 0));
+  for (const seed of others) {
+    for (const variant of seed.record.heardAs) {
+      const lower = String(variant).toLowerCase();
+      if (heardAs.length >= MAX_HEARD_AS || seen.has(lower) || lower === String(record.term || "").toLowerCase()) continue;
+      seen.add(lower);
+      heardAs.push(variant);
+    }
+  }
+  if (heardAs.length === before) return;
+  record.heardAs = heardAs;
+  record.updatedAt = winner.record.updatedAt + 1;
 }
 
 function pruneTombstones(records = {}, now = Date.now(), maxAgeMs = TOMBSTONE_MAX_AGE_MS) {
@@ -51,9 +88,11 @@ function valueKey(record) {
  * Turns the current local values ({key: value}) into records, given the records they came from.
  * Unchanged values keep their timestamp, changed or new ones get `now`, and values that were in
  * `prev` but are gone now become tombstones. With no `prev` (the first sync on this device)
- * nothing is tombstoned, so turning sync on never deletes another device's data.
+ * nothing is tombstoned and everything is a seed stamped 0, so turning sync on never deletes or
+ * overwrites another device's data.
  */
 function valuesToRecords(values, prev, now) {
+  if (prev == null) now = 0;
   const records = {};
   for (const [key, value] of Object.entries(values)) {
     const before = prev?.[key];
