@@ -5389,6 +5389,7 @@ app.on("before-quit", (event) => {
   void voiceEmbedder?.stop();
   dictationOverlay?.destroy();
   askCard?.destroy();
+  coachChip?.destroy();
   clipboardPicker?.destroy();
   void transcribers.stopAll();
 });

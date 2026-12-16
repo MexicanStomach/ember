@@ -27,7 +27,7 @@ class CoachChip extends EventEmitter {
     });
     ipcMain.on("coach-chip:action", (event, name, value) => {
       if (!this.#from(event)) return;
-      if (["toggle-item", "hide", "open-live", "open-source", "settings"].includes(name)) this.emit("action", name, value);
+      if (["toggle-item", "hide", "open-live", "open-source", "settings", "coaching-off"].includes(name)) this.emit("action", name, value);
     });
     ipcMain.handle("coach-chip:state", (event) => (this.#from(event) ? this.state : null));
   }
