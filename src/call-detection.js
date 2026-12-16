@@ -3,6 +3,8 @@
 
 const NATIVE_APPS = {
   "windows:ms-teams": "Microsoft Teams",
+  // New Teams plays and records through this host; AudioApps.cs normally rolls it up to ms-teams.
+  "windows:ms-teams_modulehost": "Microsoft Teams",
   "windows:teams": "Microsoft Teams",
   "windows:slack": "Slack",
   "windows:webex": "Webex",
@@ -36,19 +38,18 @@ const NATIVE_APPS = {
   "com.pop.pop.app": "Pop",
 };
 
-// Window titles of meeting pages in a browser.
+// Window titles of meeting pages in a browser. Kept tight: any page using the microphone with a
+// matching title counts as a call, so loose words ("Around", "Discord") caught videos and articles.
 const WEB_MEETINGS = [
-  [/(^|\s)Meet\s*[-–—:]\s*\S|Google Meet|meet\.google\.com/i, "Google Meet"],
-  [/Microsoft Teams|teams\.microsoft\.com|teams\.live\.com/i, "Microsoft Teams"],
-  [/Zoom Meeting|Zoom Workplace|app\.zoom\.us/i, "Zoom"],
+  [/^Meet [-–—] |Google Meet|meet\.google\.com/, "Google Meet"],
+  [/Microsoft Teams|teams\.microsoft\.com|teams\.live\.com/, "Microsoft Teams"],
+  [/Zoom Meeting|zoom\.us/, "Zoom"],
   [/Whereby/i, "Whereby"],
   [/Jitsi Meet|meet\.jit\.si/i, "Jitsi Meet"],
   [/Webex/i, "Webex"],
   [/Huddle.*Slack|Slack.*Huddle/i, "Slack"],
-  [/Discord/i, "Discord"],
   [/Riverside/i, "Riverside"],
   [/StreamYard/i, "StreamYard"],
-  [/Around/i, "Around"],
 ];
 
 // Zoom is handled by the Accessibility observer.

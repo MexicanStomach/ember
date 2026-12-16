@@ -116,3 +116,23 @@ test('Windows audio-session identities start and retain native/browser calls', (
   assert.equal(tracker.update([app('windows:chrome', { output: true, titles: ['Meet - ember-demo'] })]), null);
   assert.equal(tracker.update([app('windows:zoom', { input: true })]).app, 'Zoom');
 });
+
+test("new Teams audio, rolled up from its WebView2 host, is a Teams call", () => {
+  // AudioApps.cs reports msedgewebview2 / ms-teams_modulehost sessions under their ms-teams parent.
+  assert.equal(callFrom(app("windows:ms-teams", { input: true })).app, "Microsoft Teams");
+  assert.equal(callFrom(app("windows:ms-teams_modulehost", { input: true })).app, "Microsoft Teams");
+  assert.equal(callFrom(app("windows:msedgewebview2", { input: true })), null, "other WebView2 apps aren't calls");
+});
+
+test("browser meeting titles are matched tightly", () => {
+  const browser = (title) => callFrom(app("windows:chrome", { input: true, titles: [title] }));
+  assert.equal(browser("Around the house - YouTube"), null);
+  assert.equal(browser("Discord's new update explained - YouTube"), null);
+  assert.equal(browser("Meet - abc-defg-hij - Google Chrome").app, "Google Meet");
+  assert.equal(browser("Meet – abc-defg-hij").app, "Google Meet");
+  assert.equal(browser("Google Meet - Google Chrome").app, "Google Meet");
+  assert.equal(browser("Meet the team – Our blog"), null);
+  assert.equal(browser("Weekly sync | Microsoft Teams").app, "Microsoft Teams");
+  assert.equal(browser("Zoom Meeting - Google Chrome").app, "Zoom");
+  assert.equal(browser("Launch Meeting - zoom.us - Google Chrome").app, "Zoom");
+});
