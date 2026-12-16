@@ -48,6 +48,13 @@ class TranscriberService extends EventEmitter {
     return entry.transcriber;
   }
 
+  // A caller holding a transcriber whose worker died (a timeout kills it, a crash ends it) gets
+  // the model's current one instead, started again if needed; a running one is returned as is.
+  async ensureRunning(model, transcriber) {
+    if (this.#isRunning(transcriber)) return transcriber;
+    return this.acquire(model);
+  }
+
   // True while this model's worker is starting, e.g. right after a crash.
   isLoading(model) {
     const entry = model && this.entries.get(model.id);

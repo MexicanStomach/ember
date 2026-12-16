@@ -1942,8 +1942,19 @@ ipcMain.handle(
     if (source === "microphone" && recording.privateSpeech.some((window) => endedAt > window.start && startedAt < window.end)) return false;
     return recording.segmentQueue.push(async () => {
       // Waits here while the model is still loading (Windows starts capture first).
-      const transcriber = liveTranscriber || (await recording.transcriberReady);
+      let transcriber = liveTranscriber || (await recording.transcriberReady);
       if (!transcriber) return;
+      // A timed-out clip kills the shared worker; pick up the model's restarted one.
+      const model = liveTranscriberModel;
+      if (model && transcriber === liveTranscriber && !transcriber.child) {
+        const fresh = await transcribers.ensureRunning(model, transcriber);
+        if (liveTranscriber !== transcriber || liveTranscriberModel !== model) {
+          // The meeting let go of its transcriber while this one started.
+          if (fresh !== transcriber) await transcribers.release(model);
+          return;
+        }
+        liveTranscriber = transcriber = fresh;
+      }
       const seconds = samples.length / 16000;
       // The other side's voice print is taken alongside transcription, to tell people apart.
       // In a room the microphone hears everyone; on a call it's you, and that's how your voice is learned.

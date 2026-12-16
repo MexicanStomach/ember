@@ -573,6 +573,59 @@ test("a hung Parakeet transcription times out and kills the worker", async () =>
   await quickRejected;
 });
 
+test("a meeting's transcriber that timed out is re-acquired so the next segment still transcribes", async () => {
+  const { LiveParakeetTranscriber } = require("../src/live-transcription");
+  const timers = fakeTimers();
+  const children = [];
+  // A fake Parakeet worker: the first one hangs on its first clip, later ones answer.
+  const spawnWorker = () => {
+    const hangs = children.length === 0;
+    let buffer = Buffer.alloc(0);
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill() {
+        setImmediate(() => child.emit("close", null));
+      },
+    });
+    child.stdin.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 8) {
+        const id = buffer.readUInt32LE(0);
+        const bytes = 8 + buffer.readUInt32LE(4) * 4;
+        if (buffer.length < bytes) return;
+        buffer = buffer.subarray(bytes);
+        if (!hangs) child.stdout.write(`${JSON.stringify({ id, text: "still here" })}\n`);
+      }
+    });
+    child.stdin.on("finish", () => setImmediate(() => child.emit("close", 0)));
+    children.push(child);
+    setImmediate(() => child.stdout.write('{"ready":true}\n'));
+    return child;
+  };
+  const app = { isPackaged: false, getAppPath: () => "/ember" };
+  const service = new TranscriberService({
+    createTranscriber: () => new LiveParakeetTranscriber({ app, modelPath: "/model", spawnImpl: spawnWorker, timers }),
+  });
+  const model = { id: "parakeet" };
+  let transcriber = await service.acquire(model);
+
+  const hung = assert.rejects(transcriber.transcribe(new Float32Array(1600)), /Transcription timed out/);
+  await new Promise((resolve) => setImmediate(resolve));
+  timers.advance(20000);
+  await hung;
+  await new Promise((resolve) => setImmediate(resolve));
+  await assert.rejects(transcriber.transcribe(new Float32Array(1600)), /not running/);
+
+  transcriber = await service.ensureRunning(model, transcriber);
+  assert.equal(children.length, 2, "a fresh worker was started");
+  assert.equal(await transcriber.transcribe(new Float32Array(1600)), "still here");
+  assert.equal(await service.ensureRunning(model, transcriber), transcriber, "a running transcriber is kept");
+  await service.release(model);
+  await service.stopAll();
+});
+
 test("restarts the warm dictation model as soon as its worker exits", async () => {
   const created = [];
   const service = new TranscriberService({
