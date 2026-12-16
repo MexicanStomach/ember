@@ -16,6 +16,8 @@ import {
   Tick02Icon,
   Video01Icon,
   HardDriveIcon,
+  FolderSyncIcon,
+  NoteEditIcon,
 } from "@hugeicons/core-free-icons"
 
 import {
@@ -107,8 +109,10 @@ import type {
 import { useBridgeEvents } from "./events"
 import { CloudflareSetup, useShareState } from "@/main-window/share"
 import { DriveSection } from "@/drive/DriveSettings"
+import { SyncSection } from "./SyncSection"
+import { TemplatesSection } from "./TemplatesSection"
 
-type SectionId = "general" | "clipboard" | "record" | "drive" | "dictionary" | "knowledge" | "transcription" | "dictation" | "zoom" | "notes" | "ai" | "connect" | "updates"
+type SectionId = "general" | "clipboard" | "record" | "drive" | "dictionary" | "knowledge" | "transcription" | "dictation" | "zoom" | "notes" | "sync" | "ai" | "templates" | "connect" | "updates"
 
 // Old links to "connections" open the merged Notes & connections page.
 function sectionFor(requested: string): SectionId | null {
@@ -127,7 +131,9 @@ const SECTIONS: { id: SectionId; label: string; icon: typeof AudioWave01Icon }[]
   { id: "knowledge", label: "Knowledge base", icon: Books02Icon },
   { id: "zoom", label: "Meetings", icon: Video01Icon },
   { id: "notes", label: "Notes & connections", icon: Link04Icon },
+  { id: "sync", label: "Sync", icon: FolderSyncIcon },
   { id: "ai", label: "AI notes", icon: AiBrain01Icon },
+  { id: "templates", label: "Note templates", icon: NoteEditIcon },
   { id: "connect", label: "AI apps", icon: Plug01Icon },
   { id: "updates", label: "Updates", icon: Download04Icon },
 ]
@@ -3021,7 +3027,7 @@ function NoteTemplateField({ settings, save }: { settings: SettingsState; save: 
   const [templates, setTemplates] = useState<{ id: string; label: string; sections: string[] }[]>([])
   useEffect(() => {
     void window.meetingRecorder.noteTemplates().then(setTemplates).catch(() => setTemplates([]))
-  }, [])
+  }, [settings.customTemplates])
   const current = templates.find((template) => template.id === settings.noteTemplate)
   return (
     <Field>
@@ -3272,8 +3278,12 @@ export function App() {
             <ConnectionsSection />
           </>
         )
+      case "sync":
+        return <SyncSection {...props} />
       case "ai":
         return <AiSection {...props} />
+      case "templates":
+        return <TemplatesSection {...props} />
       case "updates":
         return <UpdatesSection />
     }

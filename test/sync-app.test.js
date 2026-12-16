@@ -127,7 +127,7 @@ test("a missing Drive folder shows an error and leaves local data alone", async 
   pc.sync.on("status", (status) => statuses.push(status));
   assert.equal(await pc.sync.configure({ enabled: true, root: missing }), false);
   assert.equal(pc.sync.status().state, "error");
-  assert.equal(pc.sync.status().message, "Sync folder not found — is Google Drive running?");
+  assert.equal(pc.sync.status().message, "Sync folder not found. Is Google Drive running?");
   assert.equal(statuses.at(-1).state, "error");
   pc.sync.localChanged("dictionary");
   await pc.sync.flush();

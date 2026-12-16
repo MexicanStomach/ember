@@ -1972,7 +1972,7 @@ ipcMain.handle("meeting:template", async (_event, id) => {
   return currentRecording.template;
 });
 ipcMain.handle("templates:list", () =>
-  allTemplates(settings.customTemplates).map(({ id, label, sections, guide, custom }) => ({ id, label, sections, instructions: custom ? guide : "", custom: Boolean(custom) })),
+  allTemplates(settings.customTemplates).map(({ id, label, sections, guide, custom }) => ({ id, label, sections, instructions: guide || "", custom: Boolean(custom) })),
 );
 
 // What you type in "Your notes" during a call; expanded with the transcript when it ends.
