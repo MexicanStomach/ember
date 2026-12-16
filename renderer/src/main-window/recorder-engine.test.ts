@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { isBleed, isSpeech, meanLevelBetween, nextNoiseFloor, reopenDeviceId } from "./recorder-engine"
+import { framesAt, isBleedFrames, isSpeech, nextNoiseFloor, reopenDeviceId } from "./recorder-engine"
 
 describe("adaptive voice detection", () => {
   test("the noise floor follows quiet frames with an EMA of 0.05", () => {
@@ -26,22 +26,44 @@ describe("adaptive voice detection", () => {
 })
 
 describe("speaker bleed", () => {
-  test("a mic segment is bleed when the system is louder than 1.5x the mic", () => {
-    expect(isBleed(0.02, 0.031)).toBe(true)
-    expect(isBleed(0.02, 0.03)).toBe(false)
-    expect(isBleed(0.02, 0)).toBe(false)
-    expect(isBleed(0, 0)).toBe(false)
+  test("headset double-talk: your own voice over the other side is kept", () => {
+    const sys = Array.from({ length: 50 }, () => 0.05)
+    // A headset hears almost none of the call; you talk over it on a third of the frames.
+    const mic = sys.map((_, index) => (index % 3 === 0 ? 0.12 : 0.003))
+    expect(isBleedFrames(mic, sys, 0.002, false)).toBe(false)
   })
 
-  test("the system level is averaged over the mic segment's time", () => {
+  test("speakers bleeding into a quiet mic, every frame about 0.4x the system, is dropped", () => {
+    const sys = Array.from({ length: 50 }, (_, index) => 0.03 + (index % 5) * 0.002)
+    const mic = sys.map((level) => level * 0.4)
+    expect(isBleedFrames(mic, sys, 0.002, false)).toBe(true)
+  })
+
+  test("a loud mic peak is never bleed, even when most frames are quieter than the system", () => {
+    const sys = Array.from({ length: 50 }, () => 0.06)
+    const mic = sys.map((level, index) => (index === 10 ? 0.05 : level * 0.4))
+    expect(isBleedFrames(mic, sys, 0.002, false)).toBe(false)
+  })
+
+  test("an echo-cancelled mic is never treated as bleed", () => {
+    const sys = Array.from({ length: 50 }, () => 0.03)
+    const mic = sys.map((level) => level * 0.4)
+    expect(isBleedFrames(mic, sys, 0.002, true)).toBe(false)
+  })
+
+  test("no system audio at the time means no bleed", () => {
+    expect(isBleedFrames([0.01, 0.01], [0, 0], 0.002, false)).toBe(false)
+    expect(isBleedFrames([], [], 0.002, false)).toBe(false)
+  })
+
+  test("system frames are lined up with the mic frames by time", () => {
     const history = [
-      { at: 1000, rms: 0.5 },
-      { at: 2000, rms: 0.1 },
-      { at: 3000, rms: 0.3 },
-      { at: 4000, rms: 0.9 },
+      { at: 1000, rms: 0.1 },
+      { at: 1020, rms: 0.2 },
+      { at: 1040, rms: 0.3 },
+      { at: 1100, rms: 0.4 },
     ]
-    expect(meanLevelBetween(history, 1500, 3500)).toBeCloseTo(0.2, 10)
-    expect(meanLevelBetween(history, 5000, 6000)).toBe(0)
+    expect(framesAt(history, [1001, 1019, 1041, 1070])).toEqual([0.1, 0.2, 0.3, 0])
   })
 })
 
