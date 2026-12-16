@@ -42,6 +42,7 @@ const { getSettings, loadEnvironment, modelCandidates } = require("./config");
 const { LiveParakeetTranscriber } = require("./live-transcription");
 const { LivePhononTranscriber, encodeWav } = require("./phonon-transcription");
 const { TranscriberService } = require("./transcriber-service");
+const { dedupeOverlap } = require("./transcript-dedupe");
 const { DictationController, boostQuietSpeech, splitForTranscription } = require("./dictation");
 const { DictationOverlay } = require("./dictation-overlay");
 const { VoiceAskController } = require("./voice-ask");
@@ -1970,8 +1971,13 @@ ipcMain.handle(
         transcriber.transcribe(samples),
         wantsVoice ? voiceEmbedder.embed(samples).catch(() => null) : null,
       ]);
-      const text = applyDictionary(rawText.trim(), settings.dictionaryEntries);
+      let text = applyDictionary(rawText.trim(), settings.dictionaryEntries);
+      // A segment that overlaps the one before it from this source (Windows' 0.3 s carry-over)
+      // can repeat that one's last words.
+      const previous = recording.lastSegmentBySource?.[source];
+      if (previous && startedAt && previous.endedAt && startedAt < previous.endedAt) text = dedupeOverlap(previous.text, text);
       if (!text) return;
+      recording.lastSegmentBySource = { ...recording.lastSegmentBySource, [source]: { text, endedAt } };
       const zoomSpeaker =
         source === "system" ? zoomObserver?.resolveSpeaker({ startedAt, endedAt }) : null;
       let voiceLabel = null;
