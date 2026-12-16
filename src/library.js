@@ -399,6 +399,29 @@ class MeetingLibrary {
     });
   }
 
+  /** Folders and per-meeting titles, folders and tags, for sync. */
+  async syncMetadata() {
+    await this.queue;
+    const metadata = await this.#metadata();
+    return {
+      folders: metadata.folders.filter((folder) => folder?.id && folder?.name).map(({ id, name }) => ({ id, name })),
+      meetings: metadata.meetings,
+    };
+  }
+
+  /** Replaces folders and meeting metadata with the merged result from sync, keeping folder order. */
+  async applySyncedMetadata({ folders = [], meetings = {} } = {}) {
+    return this.#edit((metadata) => {
+      const incoming = new Map(folders.map((folder) => [folder.id, folder]));
+      const kept = metadata.folders.filter((folder) => incoming.has(folder.id)).map((folder) => ({ ...folder, name: incoming.get(folder.id).name }));
+      const added = folders.filter((folder) => !kept.some((each) => each.id === folder.id)).map(({ id, name }) => ({ id, name }));
+      metadata.folders = [...kept, ...added];
+      metadata.meetings = {};
+      for (const [stem, meta] of Object.entries(meetings)) if (STEM.test(stem)) metadata.meetings[stem] = { ...meta };
+      return true;
+    });
+  }
+
   // Keeps a copy of a call that only went to Notion, so it still shows up here.
   async saveCopy(stem, markdown) {
     await fs.mkdir(this.copiesDir, { recursive: true, mode: 0o700 });

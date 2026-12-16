@@ -71,8 +71,11 @@ const { aiCatalogForPlatform, AI_MODELS_DIR, ModelManager, SUPPORT_DIR, catalogF
 const { LocalAI } = require("./local-ai");
 const AI_CATALOG = aiCatalogForPlatform();
 const { windowsAiRuntimePath, windowsAiServer } = require("./windows-ai");
-const { TEMPLATES, templateFor } = require("./note-templates");
+const { allTemplates, templateFor } = require("./note-templates");
 const { callNoteCommand } = require("./call-notes");
+const { AppSync, effectiveNotesDir } = require("./sync/app-sync");
+const { detectGoogleDriveRoots } = require("./sync/drive-folder");
+const { copyExistingNotes, copyRecordingOut } = require("./sync/files");
 const { DictionarySuggestions } = require("./dictionary-suggestions");
 const { ClipboardHistory } = require("./clipboard-history");
 const { ClipboardPicker } = require("./clipboard-picker");
@@ -282,6 +285,7 @@ let digestStore = null;
 let usageStats = null;
 let dictationHistory = null;
 let dictionarySuggestions = null;
+let appSync = null;
 let clipboardHistory = null;
 let clipboardPicker = null;
 let screenText = null;
@@ -990,6 +994,7 @@ function activeTranscriptionModel() {
 
 function libraryChanged() {
   recorderWindow?.webContents.send("library:changed");
+  appSync?.localChanged("library");
   scheduleDriveBackup();
 }
 
@@ -1371,7 +1376,7 @@ async function finishMeeting(recording, onProgress) {
       ...recording,
       slides,
       title: recording.calendar?.title || "",
-      template: templateFor({ chosen: recording.template, setting: settings.noteTemplate, title: recording.calendar?.title || "" }),
+      template: templateFor({ chosen: recording.template, setting: settings.noteTemplate, title: recording.calendar?.title || "", custom: settings.customTemplates }),
       userNotes: [recording.userNotes, ...(recording.voiceNotes || [])].filter((line) => String(line || "").trim()).join("\n"),
       attendees,
       writeNote: !notionOnly || !notionReady(),
@@ -1819,6 +1824,8 @@ async function refreshRuntimeSettings() {
       transcriptionModels.find((model) => model.realtime)?.id || transcriptionModels[0].id;
   }
   settings = getSettings(persisted);
+  // Sync points notes into Drive; while that folder is missing they stay local instead.
+  settings.notesDir = effectiveNotesDir(settings);
   await applyAiTarget();
   await refreshDictionary();
   const activeModel = activeTranscriptionModel();
@@ -1831,6 +1838,7 @@ async function refreshRuntimeSettings() {
   syncDigest();
   syncKnowledge();
   void syncDictation();
+  void appSync?.configure(settings.sync);
 }
 
 // The installed on-device model the user picked, or null while it's missing or still downloading.
@@ -2018,10 +2026,12 @@ function notifyModelMissing() {
 // The notes template for the call in progress ("auto" follows the setting and the calendar title).
 ipcMain.handle("meeting:template", async (_event, id) => {
   if (!currentRecording) return null;
-  currentRecording.template = TEMPLATES.some((template) => template.id === id) ? id : "auto";
+  currentRecording.template = allTemplates(settings.customTemplates).some((template) => template.id === id) ? id : "auto";
   return currentRecording.template;
 });
-ipcMain.handle("templates:list", () => TEMPLATES.map(({ id, label, sections }) => ({ id, label, sections })));
+ipcMain.handle("templates:list", () =>
+  allTemplates(settings.customTemplates).map(({ id, label, sections, guide, custom }) => ({ id, label, sections, instructions: guide || "", custom: Boolean(custom) })),
+);
 
 // What you type in "Your notes" during a call; expanded with the transcript when it ends.
 ipcMain.handle("meeting:user-notes", async (_event, text) => {
@@ -2213,6 +2223,8 @@ ipcMain.handle("settings:save", async (_event, update) => {
   const state = await settingsStore.save(update);
   await refreshRuntimeSettings();
   if (settings.notesDir !== notesDirBefore) libraryChanged();
+  if (Array.isArray(update.dictionary)) appSync?.localChanged("dictionary");
+  if (update.customTemplates) appSync?.localChanged("templates");
   return { ...state, aiReady: Boolean(settings.aiKey), aiLocal: settings.aiLocal, ...loginItemState(), transcriptionModels };
 });
 function recordingStem() {
@@ -3650,6 +3662,7 @@ async function writeUpRecording(id) {
       writtenUp: Boolean(writeUp) || Boolean(item.writtenUp),
     });
     await fsp.rm(wav, { force: true });
+    void syncRecordingOut(id);
   } catch (error) {
     if (recordings.get(id)) await recordings.update(id, { status: "failed", error: error.message });
   }
@@ -4623,6 +4636,73 @@ ipcMain.handle("recordings:edit-discard", async (_event, id) => {
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on("second-instance", () => showControlsWindow());
 
+// Google Drive folder sync (src/sync/): dictionary, templates and library metadata through
+// <Drive>/Ember/sync, notes through <Drive>/Ember/Meetings, finished recordings to Ember/Recordings.
+function syncState() {
+  return { ...appSync.status(), ...settings.sync, notesDir: settings.notesDir, roots: detectGoogleDriveRoots() };
+}
+function startAppSync() {
+  appSync = new AppSync({
+    userDataDir: app.getPath("userData"),
+    appVersion: app.getVersion(),
+    store: settingsStore,
+    library,
+    onApplied: async (kind) => {
+      if (kind === "dictionary" || kind === "templates") {
+        await refreshRuntimeSettings();
+        sendToPanels("settings:changed", settingsStore.publicState());
+      } else {
+        recorderWindow?.webContents.send("library:changed");
+      }
+    },
+  });
+  appSync.on("status", () => {
+    sendToPanels("sync:status-changed", syncState());
+    // Drive came back (or went away): move the notes folder with it, but never mid-call.
+    if (phase === "idle" && effectiveNotesDir({ ...settings, notesDir: settingsStore.runtime().notesDir }) !== settings.notesDir) {
+      void refreshRuntimeSettings().then(libraryChanged);
+    }
+  });
+  let lastFocusRefresh = 0;
+  app.on("browser-window-focus", () => {
+    if (Date.now() - lastFocusRefresh < 5000) return;
+    lastFocusRefresh = Date.now();
+    void appSync.refresh();
+  });
+  app.on("before-quit", () => void appSync.flush());
+}
+async function syncRecordingOut(id) {
+  const item = recordings.get(id);
+  const folder = appSync?.recordingsDir;
+  if (!item || !folder || !settings.sync?.syncRecordings) return;
+  try {
+    await copyRecordingOut({
+      id,
+      video: plainVideo(id),
+      thumb: recordings.file(id, "thumb"),
+      meta: { title: item.title || "", createdAt: item.createdAt, duration: item.duration || 0, device: os.hostname() },
+      recordingsDir: folder,
+    });
+  } catch (error) {
+    console.warn("Couldn't copy the recording to the sync folder:", error.message);
+  }
+}
+ipcMain.handle("sync:status", () => syncState());
+ipcMain.handle("sync:detect-roots", () => detectGoogleDriveRoots());
+ipcMain.handle("sync:choose-root", async () => {
+  const result = await dialog.showOpenDialog(BrowserWindow.getFocusedWindow() || settingsWindow, {
+    title: "Choose your Google Drive folder",
+    properties: ["openDirectory"],
+  });
+  return result.canceled ? null : result.filePaths[0];
+});
+ipcMain.handle("sync:copy-existing", async () => {
+  if (appSync?.status().state !== "ok") throw new Error("Sync isn't running, so there's nowhere to copy to yet.");
+  const result = await copyExistingNotes(settings.sync.previousNotesDir, settings.notesDir);
+  libraryChanged();
+  return result;
+});
+
 app.whenReady().then(async () => {
   installFinderPath();
   updater = new Updater({ app, autoUpdater: app.isPackaged ? require("electron-updater").autoUpdater : null,
@@ -4676,6 +4756,7 @@ app.whenReady().then(async () => {
     notionLedgerPath: path.join(app.getPath("userData"), "notion-sync.json"),
     trashItem: (filePath) => shell.trashItem(filePath),
   });
+  startAppSync();
   zoomAutoRecording = new ZoomAutoRecordingController({
     getEnabled: () => settings?.autoRecordZoomMeetings,
     getPhase: () => phase,
