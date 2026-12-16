@@ -58,6 +58,7 @@ const CATALOG = [
     realtime: true,
     sizeLabel: "1.2 GB (model + runtime)",
     detail: "Fastest live transcription on Apple Silicon. Installs its own Python runtime.",
+    recommended: true,
     install: { kind: "phonon" },
   },
   {
@@ -155,6 +156,20 @@ const CATALOG = [
     },
   },
 ];
+
+// On Windows Phonon runs on the CPU through PyTorch, so Parakeet (ONNX) is the one to pick.
+function catalogForPlatform(platform = process.platform) {
+  if (platform !== "win32") return CATALOG;
+  const windows = CATALOG.map((entry) => {
+    if (entry.id === "parakeet-tdt-0.6b-v3") return { ...entry, recommended: true };
+    if (entry.id === "phonon-2") return { ...entry, recommended: false, detail: "Slower on Windows (CPU)" };
+    return entry;
+  });
+  return [
+    ...windows.filter((entry) => entry.id === "parakeet-tdt-0.6b-v3"),
+    ...windows.filter((entry) => entry.id !== "parakeet-tdt-0.6b-v3"),
+  ];
+}
 
 const GEMMA_SMALL_FILES = [
   { name: "chat_template.jinja", size: 17336 },
@@ -601,6 +616,7 @@ module.exports = {
   AI_CATALOG,
   AI_MODELS_DIR,
   CATALOG,
+  catalogForPlatform,
   SUPPORT_DIR,
   downloadVerified,
   MODELS_DIR,

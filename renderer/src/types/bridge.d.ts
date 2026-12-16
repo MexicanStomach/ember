@@ -130,6 +130,8 @@ export interface CatalogModel {
   realtime: boolean
   sizeLabel: string
   detail: string
+  // The one to pick on this platform (Parakeet v3 on Windows, Phonon-2 on macOS).
+  recommended?: boolean
   installedModelId: string | null
   progress: ModelProgress | null
 }

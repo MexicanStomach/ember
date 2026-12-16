@@ -300,7 +300,17 @@ function PermissionsStep({ permissions, onRequest }: { permissions: OnboardingPe
   )
 }
 
+// Listed in catalog order, so on Windows Parakeet (recommended there) comes first.
 const ONBOARDING_MODELS = ["phonon-2", "parakeet-tdt-0.6b-v3"]
+
+function onboardingModelDetail(id: string) {
+  if (WINDOWS) {
+    return id === "phonon-2"
+      ? "Slower on Windows (CPU)."
+      : "Transcribes English and 24 other European languages quickly on this PC's processor."
+  }
+  return id === "phonon-2" ? "The most accurate choice for English calls." : "For calls in other European languages."
+}
 
 function ModelStep({ models, progress, setModels, setProgress }: {
   models: ModelListState | null
@@ -335,9 +345,9 @@ function ModelStep({ models, progress, setModels, setProgress }: {
               <ModelRow
                 key={entry.id}
                 model={{
-                  label: entry.id === "phonon-2" ? "Phonon-2 · Recommended" : "Parakeet v3",
+                  label: `${entry.id === "phonon-2" ? "Phonon-2" : "Parakeet v3"}${entry.recommended ? " · Recommended" : ""}`,
                   meta: `${entry.languages} · ${entry.sizeLabel}`,
-                  detail: entry.id === "phonon-2" ? "The most accurate choice for English calls." : "For calls in other European languages.",
+                  detail: onboardingModelDetail(entry.id),
                   live: entry.realtime,
                 }}
                 progress={progress[entry.id] || entry.progress}

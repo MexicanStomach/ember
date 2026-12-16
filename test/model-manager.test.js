@@ -141,3 +141,20 @@ test("detects a downloaded Whisper model and ignores unfinished downloads", asyn
   assert.ok(models.every((model) => model.type !== "phonon"));
   assert.ok(models.every((model) => !model.path.endsWith(".partial")));
 });
+
+test("Windows lists Parakeet v3 first as Recommended and calls Phonon slower", () => {
+  const { catalogForPlatform } = require("../src/model-manager");
+  const windows = catalogForPlatform("win32");
+  assert.equal(windows[0].id, "parakeet-tdt-0.6b-v3");
+  assert.equal(windows[0].recommended, true);
+  const phonon = windows.find((model) => model.id === "phonon-2");
+  assert.equal(phonon.detail, "Slower on Windows (CPU)");
+  assert.ok(!phonon.recommended);
+  assert.equal(windows.filter((model) => model.recommended).length, 1);
+  assert.deepEqual(windows.map((model) => model.id).sort(), CATALOG.map((model) => model.id).sort());
+
+  const mac = catalogForPlatform("darwin");
+  assert.equal(mac, CATALOG, "macOS keeps its catalog");
+  assert.equal(mac[0].id, "phonon-2");
+  assert.equal(mac[0].recommended, true);
+});
