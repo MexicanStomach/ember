@@ -4710,7 +4710,16 @@ function startAppSync() {
     lastFocusRefresh = Date.now();
     void appSync.refresh();
   });
-  app.on("before-quit", () => void appSync.flush());
+}
+// Called from before-quit: a change still waiting out its debounce holds the quit once, for at
+// most 3 s, so it reaches the sync folder.
+let syncHeldQuit = false;
+function holdQuitForSync(event) {
+  if (syncHeldQuit || !appSync?.hasPending()) return false;
+  syncHeldQuit = true;
+  event.preventDefault();
+  void appSync.flushWithin(3000).finally(() => app.quit());
+  return true;
 }
 async function syncRecordingOut(id) {
   const item = recordings.get(id);
@@ -4986,6 +4995,7 @@ app.on("before-quit", (event) => {
     void updater.prepareInstall().then(prepared => { if (prepared) app.quit(); else { isQuitting = false; quitAfterProcessing = false; } });
     return;
   }
+  if (holdQuitForSync(event)) return;
   knowledgeSources?.closeAll();
   localAI?.close();
   zoomAutoRecording?.destroy();

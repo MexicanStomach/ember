@@ -288,3 +288,25 @@ test("changing the notes folder while offline doesn't copy into the new one", as
   assert.equal(await tracker.update({ wanted: elsewhere, effective: elsewhere }), null);
   assert.deepEqual(await fsp.readdir(elsewhere), []);
 });
+
+test("a pending publish is reported until it's flushed, and flushWithin gives up after its cap", async (t) => {
+  const root = tempDir("sync-root-");
+  const pc = await device(root, "pc");
+  t.after(() => pc.sync.stop());
+  assert.equal(pc.sync.hasPending(), false);
+  await pc.sync.configure({ enabled: true, root });
+  await pc.sync.flush();
+  assert.equal(pc.sync.hasPending(), false);
+  await pc.store.save({ dictionary: [{ term: "Priya", heardAs: [] }] });
+  pc.sync.localChanged("dictionary");
+  assert.equal(pc.sync.hasPending(), true);
+  assert.equal(await pc.sync.flushWithin(3000), true);
+  assert.equal(pc.sync.hasPending(), false);
+  const own = path.join(root, "Ember", "sync", "devices", pc.sync.service.deviceId, "dictionary.json");
+  assert.ok(JSON.parse(await fsp.readFile(own, "utf8")).entries.priya);
+
+  pc.sync.flush = () => new Promise(() => {});
+  const started = Date.now();
+  assert.equal(await pc.sync.flushWithin(50), false);
+  assert.ok(Date.now() - started < 1000);
+});

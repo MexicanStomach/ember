@@ -29,6 +29,7 @@ class AppSync extends EventEmitter {
     // What local data was last derived from, per kind: local values are diffed against it.
     this.applied = {};
     this.queue = Promise.resolve();
+    this.queued = 0;
   }
 
   status() {
@@ -88,10 +89,35 @@ class AppSync extends EventEmitter {
     await this.service?.flush();
   }
 
+  /** True while a local change is still waiting to be written to the sync folder. */
+  hasPending() {
+    return Boolean(this.service) && (this.queued > 0 || this.service.pending.size > 0);
+  }
+
+  /** Flushes, giving up after `ms`. Resolves true when everything was written in time. */
+  async flushWithin(ms) {
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+    });
+    const flushed = this.flush().then(() => !this.hasPending(), () => false);
+    try {
+      return await Promise.race([flushed, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Call after a local edit of "dictionary", "templates" or "library". */
   localChanged(kind) {
     if (!this.service) return;
-    this.queue = this.queue.then(async () => this.#publish(kind)).catch((error) => console.error(`Sync couldn't publish ${kind}:`, error.message));
+    this.queued += 1;
+    this.queue = this.queue
+      .then(async () => this.#publish(kind))
+      .catch((error) => console.error(`Sync couldn't publish ${kind}:`, error.message))
+      .finally(() => {
+        this.queued -= 1;
+      });
   }
 
   async #records(kind, prev) {
