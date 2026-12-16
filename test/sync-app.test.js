@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { SettingsStore } = require("../src/settings-store");
 const { MeetingLibrary } = require("../src/library");
-const { AppSync, effectiveNotesDir } = require("../src/sync/app-sync");
+const { AppSync, OfflineNotes, effectiveNotesDir } = require("../src/sync/app-sync");
 const { copyExistingNotes, copyRecordingOut } = require("../src/sync/files");
 
 function tempDir(prefix) {
@@ -241,4 +241,50 @@ test("turning sync off puts the notes folder back to the one from before, if it'
   await store.save({ notesDir: chosen });
   await store.save({ sync: { enabled: false } });
   assert.equal(store.runtime().notesDir, chosen);
+});
+
+test("notes recorded while Drive was offline are copied into Drive when it's back", async () => {
+  const userDataDir = tempDir("sync-offline-");
+  const local = tempDir("notes-local-");
+  const drive = path.join(tempDir("sync-root-"), "Ember", "Meetings");
+  fs.mkdirSync(drive, { recursive: true });
+  const old = path.join(local, "2026-12-01-0900.md");
+  await fsp.writeFile(old, "from before sync");
+  const longAgo = new Date(Date.now() - 864e5);
+  await fsp.utimes(old, longAgo, longAgo);
+  await fsp.writeFile(path.join(drive, "2026-12-16-0800.md"), "already in Drive");
+
+  let now = Date.now();
+  const tracker = new OfflineNotes({ statePath: path.join(userDataDir, "offline-notes.json"), now: () => now });
+  assert.equal(await tracker.update({ wanted: drive, effective: drive }), null);
+  // Drive goes away: notes fall back to the local folder.
+  assert.equal(await tracker.update({ wanted: drive, effective: local }), null);
+  now += 1000;
+  assert.equal(await tracker.update({ wanted: drive, effective: local }), null);
+  await fsp.writeFile(path.join(local, "2026-12-16-1000.md"), "recorded offline");
+  await fsp.writeFile(path.join(local, "2026-12-16-1000.webm"), "audio");
+  await fsp.writeFile(path.join(local, "2026-12-16-0800.md"), "same name as one in Drive");
+  await fsp.writeFile(path.join(local, "scratch.txt"), "not a meeting");
+
+  // A restart in between still remembers when the fallback began.
+  const again = new OfflineNotes({ statePath: path.join(userDataDir, "offline-notes.json"), now: () => now });
+  assert.deepEqual(await again.update({ wanted: drive, effective: drive }), { copied: 2, skipped: 1, notes: 1 });
+  assert.equal(await fsp.readFile(path.join(drive, "2026-12-16-1000.md"), "utf8"), "recorded offline");
+  assert.equal(await fsp.readFile(path.join(drive, "2026-12-16-0800.md"), "utf8"), "already in Drive");
+  assert.equal(fs.existsSync(path.join(drive, "2026-12-01-0900.md")), false);
+  assert.equal(fs.existsSync(path.join(drive, "scratch.txt")), false);
+  // Done once: the next check has nothing to copy.
+  assert.equal(await again.update({ wanted: drive, effective: drive }), null);
+});
+
+test("changing the notes folder while offline doesn't copy into the new one", async () => {
+  const userDataDir = tempDir("sync-offline-");
+  const local = tempDir("notes-local-");
+  const drive = tempDir("notes-drive-");
+  const tracker = new OfflineNotes({ statePath: path.join(userDataDir, "offline-notes.json") });
+  await tracker.update({ wanted: drive, effective: local });
+  await fsp.writeFile(path.join(local, "2026-12-16-1000.md"), "recorded offline");
+  const elsewhere = tempDir("notes-elsewhere-");
+  assert.equal(await tracker.update({ wanted: elsewhere, effective: elsewhere }), null);
+  assert.deepEqual(await fsp.readdir(elsewhere), []);
 });

@@ -73,7 +73,7 @@ const AI_CATALOG = aiCatalogForPlatform();
 const { windowsAiRuntimePath, windowsAiServer } = require("./windows-ai");
 const { allTemplates, templateFor } = require("./note-templates");
 const { callNoteCommand } = require("./call-notes");
-const { AppSync, effectiveNotesDir } = require("./sync/app-sync");
+const { AppSync, OfflineNotes, effectiveNotesDir } = require("./sync/app-sync");
 const { detectGoogleDriveRoots } = require("./sync/drive-folder");
 const { copyExistingNotes, copyRecordingOut } = require("./sync/files");
 const { DictionarySuggestions } = require("./dictionary-suggestions");
@@ -4645,8 +4645,35 @@ async function detectDriveRoots() {
   driveRoots = await detectGoogleDriveRoots();
   return driveRoots;
 }
+// Notes recorded while Drive was missing went to the local folder; once it's back they're copied in.
+let offlineNotes = null;
+let offlineNotesRun = Promise.resolve();
+let syncNotice = "";
+let syncNoticeTimer = null;
+function reconcileOfflineNotes() {
+  offlineNotesRun = offlineNotesRun.then(async () => {
+    try {
+      const result = await offlineNotes?.update({ wanted: settingsStore.runtime().notesDir, effective: settings.notesDir });
+      if (!result?.copied) return;
+      libraryChanged();
+      if (result.notes) {
+        syncNotice = `Copied ${result.notes === 1 ? "1 note" : `${result.notes} notes`} recorded while Google Drive was offline`;
+        clearTimeout(syncNoticeTimer);
+        syncNoticeTimer = setTimeout(() => {
+          syncNotice = "";
+          sendToPanels("sync:status-changed", syncState());
+        }, 10 * 60_000);
+        syncNoticeTimer.unref?.();
+      }
+      sendToPanels("sync:status-changed", syncState());
+    } catch (error) {
+      console.warn("Couldn't copy the notes recorded while Google Drive was offline:", error.message);
+    }
+  });
+  return offlineNotesRun;
+}
 function syncState() {
-  return { ...appSync.status(), ...settings.sync, notesDir: settings.notesDir, roots: driveRoots };
+  return { ...appSync.status(), ...settings.sync, notesDir: settings.notesDir, roots: driveRoots, notice: syncNotice };
 }
 function startAppSync() {
   void detectDriveRoots().then(() => sendToPanels("sync:status-changed", syncState()), () => {});
@@ -4664,11 +4691,17 @@ function startAppSync() {
       }
     },
   });
+  offlineNotes = new OfflineNotes({ statePath: path.join(app.getPath("userData"), "sync-offline-notes.json") });
   appSync.on("status", () => {
     sendToPanels("sync:status-changed", syncState());
     // Drive came back (or went away): move the notes folder with it, but never mid-call.
     if (phase === "idle" && effectiveNotesDir({ ...settings, notesDir: settingsStore.runtime().notesDir }) !== settings.notesDir) {
-      void refreshRuntimeSettings().then(libraryChanged);
+      void refreshRuntimeSettings().then(() => {
+        libraryChanged();
+        return reconcileOfflineNotes();
+      });
+    } else {
+      void reconcileOfflineNotes();
     }
   });
   let lastFocusRefresh = 0;

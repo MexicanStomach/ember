@@ -14,8 +14,15 @@ function meetingFile(name, isDirectory) {
   return [".md", ".webm"].includes(extension) && STEM.test(path.basename(name, extension));
 }
 
-/** Copies meeting notes, audio and -shared/ folders from one notes folder to another. */
-async function copyExistingNotes(fromDir, toDir) {
+// Files written (or created, which writes them) this long before `since` still count, for coarse
+// file system timestamps.
+const SINCE_MARGIN_MS = 2000;
+
+/**
+ * Copies meeting notes, audio and -shared/ folders from one notes folder to another. With
+ * `since` (ms), only the ones created or changed from then on. `copiedNames` collects what was copied.
+ */
+async function copyExistingNotes(fromDir, toDir, { since = null, copiedNames = null } = {}) {
   const result = { copied: 0, skipped: 0 };
   if (!fromDir || !toDir || path.resolve(fromDir) === path.resolve(toDir)) return result;
   let entries;
@@ -28,15 +35,20 @@ async function copyExistingNotes(fromDir, toDir) {
   await fsp.mkdir(toDir, { recursive: true });
   for (const entry of entries) {
     if (!meetingFile(entry.name, entry.isDirectory())) continue;
+    const source = path.join(fromDir, entry.name);
+    if (since != null) {
+      const stat = await fsp.stat(source).catch(() => null);
+      if (!stat || stat.mtimeMs < since - SINCE_MARGIN_MS) continue;
+    }
     const target = path.join(toDir, entry.name);
     if (fs.existsSync(target)) {
       result.skipped += 1;
       continue;
     }
-    const source = path.join(fromDir, entry.name);
     if (entry.isDirectory()) await fsp.cp(source, target, { recursive: true, errorOnExist: true, force: false });
     else await fsp.copyFile(source, target, fs.constants.COPYFILE_EXCL);
     result.copied += 1;
+    copiedNames?.push(entry.name);
   }
   return result;
 }
