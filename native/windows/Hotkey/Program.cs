@@ -25,6 +25,12 @@ internal static class Program
     [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormatW(string name);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint mapType);
+    [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(nint hwnd, uint flags);
+    [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(nint hwnd);
+    // Ember's own SendInput carries this tag ("EMBR") so the hook skips only its own keystrokes,
+    // and remaps injected by PowerToys or AutoHotkey still reach the shortcut matcher.
+    const nuint EmberInputTag = 0x454D4252;
 
     delegate bool EnumWindowsProc(nint hwnd, nint parameter);
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
@@ -97,7 +103,9 @@ internal static class Program
     static int pendingCommands;
     static bool inputClosed;
     static readonly Forms.Control Dispatcher = new();
-    static void Emit(object value) { Console.WriteLine(JsonSerializer.Serialize(value)); Console.Out.Flush(); }
+    static int hookCalls;
+    static bool hookFailed;
+    static void Emit(object value) => OutputQueue.Enqueue(JsonSerializer.Serialize(value));
     static void Event(string name, string? slot = null) => Emit(new { @event = name, hotkey = slot });
 
     [STAThread] static void Main(string[] args)
@@ -123,8 +131,12 @@ internal static class Program
         _ = Dispatcher.Handle;
         hook = SetWindowsHookExW(13, Callback, GetModuleHandleW(null), 0);
         if (hook == 0) { Console.Error.WriteLine($"Keyboard hook failed: {Marshal.GetLastWin32Error()}"); Environment.Exit(1); }
-        foreach (var modifier in Modifiers) if (GetAsyncKeyState(modifier.Key) < 0) Held.Add(modifier.Value);
+        RefreshKeyState(-1);
+        var session = new SessionWindow();
         Emit(new { @event = "status", accessibility = true, tap = true });
+        using var watchdog = new Forms.Timer { Interval = 5000 };
+        watchdog.Tick += (_, _) => WatchHook();
+        watchdog.Start();
         using var timer = new Forms.Timer { Interval = 500 };
         timer.Tick += (_, _) => WatchClipboard();
         timer.Start();
@@ -141,15 +153,68 @@ internal static class Program
             }
             Dispatcher.BeginInvoke(() => { inputClosed = true; if (pendingCommands == 0) Forms.Application.ExitThread(); });
         });
-        try { Forms.Application.Run(); } finally { UnhookWindowsHookEx(hook); Dispatcher.Dispose(); }
+        try { Forms.Application.Run(); } finally { UnhookWindowsHookEx(hook); session.Dispose(); Dispatcher.Dispose(); OutputQueue.Complete(); }
+    }
+    // Lock, unlock and remote connects can swallow key-ups, so the key state starts over.
+    sealed class SessionWindow : Forms.NativeWindow, IDisposable
+    {
+        internal SessionWindow() { CreateHandle(new Forms.CreateParams()); WTSRegisterSessionNotification(Handle, 0); }
+        protected override void WndProc(ref Forms.Message message)
+        {
+            if (message.Msg == 0x02B1) ResetKeyState(); // WM_WTSSESSION_CHANGE
+            base.WndProc(ref message);
+        }
+        public void Dispose() { if (Handle != 0) { WTSUnRegisterSessionNotification(Handle); DestroyHandle(); } }
+    }
+    static void ResetKeyState()
+    {
+        Keys.Clear(); Suppressed.Clear();
+        foreach (var pair in Slots.OrderBy(pair => pair.Key)) if (pair.Value.active) { pair.Value.active = false; Event("cancel", pair.Key); }
+        RefreshKeyState(-1);
+    }
+    // A key counts as held if Windows says so, or if Ember swallowed its key-down (Windows then
+    // never records it) and hasn't seen the key-up yet.
+    static bool PhysicallyDown(int vk) => GetAsyncKeyState(vk) < 0 || Suppressed.Contains(vk);
+    // Rebuilt before every hook event, so a modifier whose key-up was lost (Win+L, UAC, a secure
+    // desktop) doesn't stay "held" and block the shortcut. The current key comes from the event.
+    static void RefreshKeyState(int current)
+    {
+        Keys.RemoveWhere(vk => vk != current && !PhysicallyDown(vk));
+        Held.Clear();
+        foreach (var modifier in Modifiers) if (modifier.Key != current && PhysicallyDown(modifier.Key)) Held.Add(modifier.Value);
+    }
+    // Windows silently removes a low-level hook whose callback is too slow. A key pressed since the
+    // last check sets the low bit of GetAsyncKeyState; if the hook saw no event meanwhile, it's gone.
+    static void WatchHook()
+    {
+        bool typed = false;
+        for (int vk = 8; vk < 255; vk++) if ((GetAsyncKeyState(vk) & 1) != 0) typed = true;
+        bool missed = typed && hookCalls == 0;
+        hookCalls = 0;
+        if (hook == 0 || missed) ReinstallHook();
+    }
+    static void ReinstallHook()
+    {
+        if (hook != 0) UnhookWindowsHookEx(hook);
+        hook = SetWindowsHookExW(13, Callback, GetModuleHandleW(null), 0);
+        if (hook == 0) {
+            Console.Error.WriteLine($"Keyboard hook reinstall failed: {Marshal.GetLastWin32Error()}");
+            if (!hookFailed) { hookFailed = true; Emit(new { @event = "status", accessibility = true, tap = false }); }
+            return;
+        }
+        RefreshKeyState(-1);
+        Emit(new { @event = "hook-reinstalled", type = "hook-reinstalled" });
+        if (hookFailed) { hookFailed = false; Emit(new { @event = "status", accessibility = true, tap = true }); }
     }
     static nint OnKey(int code, nint message, nint data)
     {
+        hookCalls++;
         if (code < 0) return CallNextHookEx(hook, code, message, data);
         var key = Marshal.PtrToStructure<KeyEvent>(data);
-        if ((key.flags & 0x10) != 0) return CallNextHookEx(hook, code, message, data); // Ignore injected copy/paste.
+        if ((key.flags & 0x10) != 0 && key.extra == EmberInputTag) return CallNextHookEx(hook, code, message, data); // Ember's own copy/paste.
         bool down = message == 0x100 || message == 0x104;
         int vk = (int)key.vk;
+        RefreshKeyState(vk);
         bool repeat = down && !Keys.Add(vk);
         if (!down) Keys.Remove(vk);
         bool modifier = Modifiers.TryGetValue(vk, out var modifierName);
@@ -183,6 +248,8 @@ internal static class Program
                 } else if (slot.active && down && !repeat) { slot.active = false; Event("cancel", pair.Key); }
             }
         }
+        // Its key-up is swallowed too, so the app never sees half a keystroke.
+        if (swallow && down) Suppressed.Add(vk);
         return swallow ? 1 : CallNextHookEx(hook, code, message, data);
     }
     static void FinishCapture(int? keyCode, string? keyName) {
@@ -266,10 +333,14 @@ internal static class Program
         }
         return null;
     });
-    static void PressControl(int key)
+    static void PressControl(int key) => PressKeys(17, key);
+    static void PressKeys(int modifierVk, int key)
     {
-        Input Make(int vk, bool up) => new() { type = 1, value = new InputUnion { keyboard = new KeyboardInput { vk=(ushort)vk, flags=up ? 2u : 0u } } };
-        var inputs = new[] { Make(17, false), Make(key, false), Make(key, true), Make(17, true) };
+        // Scan codes are set because some apps (terminals, remote desktops, games) read only those.
+        // Insert is an extended key and needs KEYEVENTF_EXTENDEDKEY to be told apart from Numpad 0.
+        Input Make(int vk, bool up) => new() { type = 1, value = new InputUnion { keyboard = new KeyboardInput {
+            vk=(ushort)vk, scan=(ushort)MapVirtualKeyW((uint)vk, 0), flags=(up ? 2u : 0u) | (vk == 45 ? 1u : 0u), extra=EmberInputTag } } };
+        var inputs = new[] { Make(modifierVk, false), Make(key, false), Make(key, true), Make(modifierVk, true) };
         if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length)
             throw new InvalidOperationException("Windows blocked input into the foreground app. Elevated apps require matching privileges.");
     }
