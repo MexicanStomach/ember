@@ -9,14 +9,18 @@ function ago(at: number, now: number) {
   return `${Math.round(minutes / 60)} h ago`
 }
 
-/** "Synced 12 s ago · 2 devices", the error in plain words, or null when sync is off. */
+/**
+ * "Synced 12 s ago · 2 devices" (plus any notice, such as notes copied in after Google Drive was
+ * offline), the error in plain words, or null when sync is off.
+ */
 export function syncStatusLine(state: SyncState | null, now: number): { tone: "ok" | "error" | "quiet"; text: string } | null {
   if (!state?.enabled) return null
   if (state.state === "error") return { tone: "error", text: state.message }
   if (state.state !== "ok") return { tone: "quiet", text: "Starting…" }
-  if (!state.lastSyncAt) return { tone: "quiet", text: "Checking the folder…" }
+  if (!state.lastSyncAt) return state.notice ? { tone: "ok", text: state.notice } : { tone: "quiet", text: "Checking the folder…" }
   const devices = state.devices === 1 ? "1 device" : `${state.devices} devices`
-  return { tone: "ok", text: `Synced ${ago(state.lastSyncAt, now)} · ${devices}` }
+  const synced = `Synced ${ago(state.lastSyncAt, now)} · ${devices}`
+  return { tone: "ok", text: state.notice ? `${synced} · ${state.notice}` : synced }
 }
 
 /** One heading per line, trimmed, without repeats. */

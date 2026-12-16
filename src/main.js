@@ -74,7 +74,7 @@ const AI_CATALOG = aiCatalogForPlatform();
 const { windowsAiRuntimePath, windowsAiServer } = require("./windows-ai");
 const { allTemplates, templateFor } = require("./note-templates");
 const { callNoteCommand } = require("./call-notes");
-const { AppSync, effectiveNotesDir } = require("./sync/app-sync");
+const { AppSync, OfflineNotes, effectiveNotesDir } = require("./sync/app-sync");
 const { detectGoogleDriveRoots } = require("./sync/drive-folder");
 const { copyExistingNotes, copyRecordingOut } = require("./sync/files");
 const { DictionarySuggestions } = require("./dictionary-suggestions");
@@ -4660,10 +4660,45 @@ app.on("second-instance", () => showControlsWindow());
 
 // Google Drive folder sync (src/sync/): dictionary, templates and library metadata through
 // <Drive>/Ember/sync, notes through <Drive>/Ember/Meetings, finished recordings to Ember/Recordings.
+// Drive folders found on this computer. Looking can be slow (a disconnected network drive), so it
+// runs only at startup and when Settings asks, never on every status change.
+let driveRoots = [];
+async function detectDriveRoots() {
+  driveRoots = await detectGoogleDriveRoots();
+  return driveRoots;
+}
+// Notes recorded while Drive was missing went to the local folder; once it's back they're copied in.
+let offlineNotes = null;
+let offlineNotesRun = Promise.resolve();
+let syncNotice = "";
+let syncNoticeTimer = null;
+function reconcileOfflineNotes() {
+  offlineNotesRun = offlineNotesRun.then(async () => {
+    try {
+      const result = await offlineNotes?.update({ wanted: settingsStore.runtime().notesDir, effective: settings.notesDir });
+      if (!result?.copied) return;
+      libraryChanged();
+      if (result.notes) {
+        syncNotice = `Copied ${result.notes === 1 ? "1 note" : `${result.notes} notes`} recorded while Google Drive was offline`;
+        clearTimeout(syncNoticeTimer);
+        syncNoticeTimer = setTimeout(() => {
+          syncNotice = "";
+          sendToPanels("sync:status-changed", syncState());
+        }, 10 * 60_000);
+        syncNoticeTimer.unref?.();
+      }
+      sendToPanels("sync:status-changed", syncState());
+    } catch (error) {
+      console.warn("Couldn't copy the notes recorded while Google Drive was offline:", error.message);
+    }
+  });
+  return offlineNotesRun;
+}
 function syncState() {
-  return { ...appSync.status(), ...settings.sync, notesDir: settings.notesDir, roots: detectGoogleDriveRoots() };
+  return { ...appSync.status(), ...settings.sync, notesDir: settings.notesDir, roots: driveRoots, notice: syncNotice };
 }
 function startAppSync() {
+  void detectDriveRoots().then(() => sendToPanels("sync:status-changed", syncState()), () => {});
   appSync = new AppSync({
     userDataDir: app.getPath("userData"),
     appVersion: app.getVersion(),
@@ -4678,11 +4713,17 @@ function startAppSync() {
       }
     },
   });
+  offlineNotes = new OfflineNotes({ statePath: path.join(app.getPath("userData"), "sync-offline-notes.json") });
   appSync.on("status", () => {
     sendToPanels("sync:status-changed", syncState());
     // Drive came back (or went away): move the notes folder with it, but never mid-call.
     if (phase === "idle" && effectiveNotesDir({ ...settings, notesDir: settingsStore.runtime().notesDir }) !== settings.notesDir) {
-      void refreshRuntimeSettings().then(libraryChanged);
+      void refreshRuntimeSettings().then(() => {
+        libraryChanged();
+        return reconcileOfflineNotes();
+      });
+    } else {
+      void reconcileOfflineNotes();
     }
   });
   let lastFocusRefresh = 0;
@@ -4691,7 +4732,16 @@ function startAppSync() {
     lastFocusRefresh = Date.now();
     void appSync.refresh();
   });
-  app.on("before-quit", () => void appSync.flush());
+}
+// Called from before-quit: a change still waiting out its debounce holds the quit once, for at
+// most 3 s, so it reaches the sync folder.
+let syncHeldQuit = false;
+function holdQuitForSync(event) {
+  if (syncHeldQuit || !appSync?.hasPending()) return false;
+  syncHeldQuit = true;
+  event.preventDefault();
+  void appSync.flushWithin(3000).finally(() => app.quit());
+  return true;
 }
 async function syncRecordingOut(id) {
   const item = recordings.get(id);
@@ -4710,7 +4760,11 @@ async function syncRecordingOut(id) {
   }
 }
 ipcMain.handle("sync:status", () => syncState());
-ipcMain.handle("sync:detect-roots", () => detectGoogleDriveRoots());
+ipcMain.handle("sync:detect-roots", async () => {
+  const roots = await detectDriveRoots();
+  if (appSync) sendToPanels("sync:status-changed", syncState());
+  return roots;
+});
 ipcMain.handle("sync:choose-root", async () => {
   const result = await dialog.showOpenDialog(BrowserWindow.getFocusedWindow() || settingsWindow, {
     title: "Choose your Google Drive folder",
@@ -4970,6 +5024,7 @@ app.on("before-quit", (event) => {
     void updater.prepareInstall().then(prepared => { if (prepared) app.quit(); else { isQuitting = false; quitAfterProcessing = false; } });
     return;
   }
+  if (holdQuitForSync(event)) return;
   knowledgeSources?.closeAll();
   localAI?.close();
   zoomAutoRecording?.destroy();

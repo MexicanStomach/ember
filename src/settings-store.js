@@ -8,6 +8,7 @@ const { PRESETS: STYLE_PRESETS, normalizeStyleRules } = require("./dictation-sty
 const { normalizeSnippets } = require("./snippets");
 const { normalizeCustomTemplates } = require("./note-templates");
 const { valuesToRecords } = require("./sync/merge");
+const { isInside } = require("./sync/paths");
 
 const DEFAULT_OPENROUTER_MODEL = "openai/gpt-5.6-luna";
 const NOTES_DESTINATIONS = ["folder", "notion", "both"];
@@ -328,10 +329,16 @@ class SettingsStore {
       if (next.enabled && (!current.enabled || current.root !== next.root)) {
         const meetings = path.join(next.root, "Ember", "Meetings");
         const before = this.data.notesDir || this.defaults.notesDir;
-        if (before && path.resolve(before) !== meetings && !path.resolve(before).startsWith(path.resolve(next.root) + path.sep)) {
+        if (before && path.resolve(before) !== meetings && !isInside(before, next.root)) {
           next.previousNotesDir = path.resolve(before);
         }
         this.data.notesDir = meetings;
+      }
+      // Turning it off puts notes back where they went before, if that folder is still there.
+      if (current.enabled && !next.enabled && current.previousNotesDir) {
+        const stillThere = await fs.stat(current.previousNotesDir).then((stat) => stat.isDirectory(), () => false);
+        const notesDir = this.data.notesDir || this.defaults.notesDir;
+        if (stillThere && (!notesDir || isInside(notesDir, current.root))) this.data.notesDir = current.previousNotesDir;
       }
       this.data.sync = next;
     }

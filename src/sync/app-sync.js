@@ -4,9 +4,12 @@
 
 const EventEmitter = require("node:events");
 const fs = require("node:fs");
+const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { SyncService } = require("./sync-service");
+const { isInside } = require("./paths");
+const { copyExistingNotes } = require("./files");
 const { mergeRecords, dictionaryToRecords, recordsToDictionary, libraryToRecords, recordsToLibrary } = require("./merge");
 
 const OFF = { state: "off", message: "", lastSyncAt: null, devices: 0 };
@@ -26,6 +29,7 @@ class AppSync extends EventEmitter {
     // What local data was last derived from, per kind: local values are diffed against it.
     this.applied = {};
     this.queue = Promise.resolve();
+    this.queued = 0;
   }
 
   status() {
@@ -85,10 +89,35 @@ class AppSync extends EventEmitter {
     await this.service?.flush();
   }
 
+  /** True while a local change is still waiting to be written to the sync folder. */
+  hasPending() {
+    return Boolean(this.service) && (this.queued > 0 || this.service.pending.size > 0);
+  }
+
+  /** Flushes, giving up after `ms`. Resolves true when everything was written in time. */
+  async flushWithin(ms) {
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+    });
+    const flushed = this.flush().then(() => !this.hasPending(), () => false);
+    try {
+      return await Promise.race([flushed, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Call after a local edit of "dictionary", "templates" or "library". */
   localChanged(kind) {
     if (!this.service) return;
-    this.queue = this.queue.then(async () => this.#publish(kind)).catch((error) => console.error(`Sync couldn't publish ${kind}:`, error.message));
+    this.queued += 1;
+    this.queue = this.queue
+      .then(async () => this.#publish(kind))
+      .catch((error) => console.error(`Sync couldn't publish ${kind}:`, error.message))
+      .finally(() => {
+        this.queued -= 1;
+      });
   }
 
   async #records(kind, prev) {
@@ -156,9 +185,56 @@ class AppSync extends EventEmitter {
  */
 function effectiveNotesDir({ notesDir, sync }, exists = (dir) => fs.existsSync(dir)) {
   if (!sync?.enabled || !sync.root) return notesDir;
-  const inside = path.resolve(notesDir).startsWith(path.resolve(sync.root) + path.sep);
-  if (!inside || exists(sync.root)) return notesDir;
+  if (!isInside(notesDir, sync.root) || exists(sync.root)) return notesDir;
   return sync.previousNotesDir || path.join(os.homedir(), "MeetingNotes");
 }
 
-module.exports = { AppSync, effectiveNotesDir };
+/**
+ * Remembers when notes started falling back to the local folder (in a small file, so a restart
+ * meanwhile doesn't forget), and when the Drive folder is back copies the notes made since then
+ * into it. Never overwrites a file already in Drive.
+ */
+class OfflineNotes {
+  constructor({ statePath, now = Date.now }) {
+    this.statePath = statePath;
+    this.now = now;
+  }
+
+  #read() {
+    try {
+      const state = JSON.parse(fs.readFileSync(this.statePath, "utf8"));
+      return state && typeof state.from === "string" && typeof state.to === "string" && Number.isFinite(state.since) ? state : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Call whenever the notes folder is worked out: `wanted` is the configured one, `effective` the
+   * one in use. Resolves to {copied, skipped, notes} once Drive is back (notes: how many .md
+   * notes were among the copied files), else null.
+   */
+  async update({ wanted, effective }) {
+    if (!wanted || !effective) return null;
+    const state = this.#read();
+    const same = (left, right) => path.resolve(left) === path.resolve(right);
+    if (!same(wanted, effective)) {
+      if (!state || !same(state.from, effective) || !same(state.to, wanted)) {
+        await fsp.mkdir(path.dirname(this.statePath), { recursive: true });
+        await fsp.writeFile(this.statePath, `${JSON.stringify({ from: effective, to: wanted, since: this.now() })}\n`);
+      }
+      return null;
+    }
+    if (!state) return null;
+    let result = null;
+    if (same(state.to, wanted)) {
+      const copiedNames = [];
+      result = await copyExistingNotes(state.from, wanted, { since: state.since, copiedNames });
+      result.notes = copiedNames.filter((name) => name.endsWith(".md")).length;
+    }
+    await fsp.rm(this.statePath, { force: true });
+    return result;
+  }
+}
+
+module.exports = { AppSync, OfflineNotes, effectiveNotesDir };

@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { SettingsStore } = require("../src/settings-store");
 const { MeetingLibrary } = require("../src/library");
-const { AppSync, effectiveNotesDir } = require("../src/sync/app-sync");
+const { AppSync, OfflineNotes, effectiveNotesDir } = require("../src/sync/app-sync");
 const { copyExistingNotes, copyRecordingOut } = require("../src/sync/files");
 
 function tempDir(prefix) {
@@ -201,4 +201,112 @@ test("while the Drive folder is missing, notes go to the previous local folder",
   assert.equal(effectiveNotesDir({ notesDir, sync: { ...sync, enabled: false } }, () => false), notesDir);
   const elsewhere = path.join(path.sep, "home", "other");
   assert.equal(effectiveNotesDir({ notesDir: elsewhere, sync }, () => false), elsewhere);
+});
+
+test("the second device to turn sync on keeps both devices' heardAs and doesn't bring back deleted terms", async (t) => {
+  const root = tempDir("sync-root-");
+  const pc = await device(root, "pc", { dictionary: [{ term: "Priya", heardAs: ["pre ya"] }, { term: "Zed", heardAs: [] }] });
+  const mac = await device(root, "mac", { dictionary: [{ term: "Priya", heardAs: ["pria"] }, { term: "Zed", heardAs: ["zedd"] }] });
+  t.after(() => {
+    pc.sync.stop();
+    mac.sync.stop();
+  });
+  await pc.sync.configure({ enabled: true, root });
+  await settle(pc);
+  await pc.store.save({ dictionary: [{ term: "Priya", heardAs: ["pre ya", "preeya"] }] });
+  pc.sync.localChanged("dictionary");
+  await settle(pc);
+  await mac.sync.configure({ enabled: true, root });
+  await settle(pc, mac);
+  for (const each of [pc, mac]) {
+    assert.deepEqual(each.store.runtime().dictionary, [{ term: "Priya", heardAs: ["pre ya", "preeya", "pria"] }]);
+  }
+});
+
+test("turning sync off puts the notes folder back to the one from before, if it's still there", async () => {
+  const userDataDir = tempDir("sync-settings-");
+  const old = path.join(userDataDir, "old");
+  fs.mkdirSync(old);
+  const store = await new SettingsStore({ filePath: path.join(userDataDir, "settings.json"), safeStorage, defaults: { notesDir: old } }).load();
+  const root = tempDir("sync-root-");
+  await store.save({ sync: { enabled: true, root } });
+  assert.equal(store.runtime().notesDir, path.join(root, "Ember", "Meetings"));
+  await store.save({ sync: { enabled: false } });
+  assert.equal(store.runtime().notesDir, old);
+  assert.equal(store.runtime().sync.enabled, false);
+
+  // A notes folder chosen by hand outside the sync folder is left alone.
+  await store.save({ sync: { enabled: true } });
+  const chosen = path.join(userDataDir, "chosen");
+  await store.save({ notesDir: chosen });
+  await store.save({ sync: { enabled: false } });
+  assert.equal(store.runtime().notesDir, chosen);
+});
+
+test("notes recorded while Drive was offline are copied into Drive when it's back", async () => {
+  const userDataDir = tempDir("sync-offline-");
+  const local = tempDir("notes-local-");
+  const drive = path.join(tempDir("sync-root-"), "Ember", "Meetings");
+  fs.mkdirSync(drive, { recursive: true });
+  const old = path.join(local, "2026-12-01-0900.md");
+  await fsp.writeFile(old, "from before sync");
+  const longAgo = new Date(Date.now() - 864e5);
+  await fsp.utimes(old, longAgo, longAgo);
+  await fsp.writeFile(path.join(drive, "2026-12-16-0800.md"), "already in Drive");
+
+  let now = Date.now();
+  const tracker = new OfflineNotes({ statePath: path.join(userDataDir, "offline-notes.json"), now: () => now });
+  assert.equal(await tracker.update({ wanted: drive, effective: drive }), null);
+  // Drive goes away: notes fall back to the local folder.
+  assert.equal(await tracker.update({ wanted: drive, effective: local }), null);
+  now += 1000;
+  assert.equal(await tracker.update({ wanted: drive, effective: local }), null);
+  await fsp.writeFile(path.join(local, "2026-12-16-1000.md"), "recorded offline");
+  await fsp.writeFile(path.join(local, "2026-12-16-1000.webm"), "audio");
+  await fsp.writeFile(path.join(local, "2026-12-16-0800.md"), "same name as one in Drive");
+  await fsp.writeFile(path.join(local, "scratch.txt"), "not a meeting");
+
+  // A restart in between still remembers when the fallback began.
+  const again = new OfflineNotes({ statePath: path.join(userDataDir, "offline-notes.json"), now: () => now });
+  assert.deepEqual(await again.update({ wanted: drive, effective: drive }), { copied: 2, skipped: 1, notes: 1 });
+  assert.equal(await fsp.readFile(path.join(drive, "2026-12-16-1000.md"), "utf8"), "recorded offline");
+  assert.equal(await fsp.readFile(path.join(drive, "2026-12-16-0800.md"), "utf8"), "already in Drive");
+  assert.equal(fs.existsSync(path.join(drive, "2026-12-01-0900.md")), false);
+  assert.equal(fs.existsSync(path.join(drive, "scratch.txt")), false);
+  // Done once: the next check has nothing to copy.
+  assert.equal(await again.update({ wanted: drive, effective: drive }), null);
+});
+
+test("changing the notes folder while offline doesn't copy into the new one", async () => {
+  const userDataDir = tempDir("sync-offline-");
+  const local = tempDir("notes-local-");
+  const drive = tempDir("notes-drive-");
+  const tracker = new OfflineNotes({ statePath: path.join(userDataDir, "offline-notes.json") });
+  await tracker.update({ wanted: drive, effective: local });
+  await fsp.writeFile(path.join(local, "2026-12-16-1000.md"), "recorded offline");
+  const elsewhere = tempDir("notes-elsewhere-");
+  assert.equal(await tracker.update({ wanted: elsewhere, effective: elsewhere }), null);
+  assert.deepEqual(await fsp.readdir(elsewhere), []);
+});
+
+test("a pending publish is reported until it's flushed, and flushWithin gives up after its cap", async (t) => {
+  const root = tempDir("sync-root-");
+  const pc = await device(root, "pc");
+  t.after(() => pc.sync.stop());
+  assert.equal(pc.sync.hasPending(), false);
+  await pc.sync.configure({ enabled: true, root });
+  await pc.sync.flush();
+  assert.equal(pc.sync.hasPending(), false);
+  await pc.store.save({ dictionary: [{ term: "Priya", heardAs: [] }] });
+  pc.sync.localChanged("dictionary");
+  assert.equal(pc.sync.hasPending(), true);
+  assert.equal(await pc.sync.flushWithin(3000), true);
+  assert.equal(pc.sync.hasPending(), false);
+  const own = path.join(root, "Ember", "sync", "devices", pc.sync.service.deviceId, "dictionary.json");
+  assert.ok(JSON.parse(await fsp.readFile(own, "utf8")).entries.priya);
+
+  pc.sync.flush = () => new Promise(() => {});
+  const started = Date.now();
+  assert.equal(await pc.sync.flushWithin(50), false);
+  assert.ok(Date.now() - started < 1000);
 });

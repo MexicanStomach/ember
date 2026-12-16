@@ -153,3 +153,53 @@ test("the device id is created once and then reused", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a first sync seeds records at updatedAt 0, so any real edit elsewhere beats them", () => {
+  const seed = dictionaryToRecords([{ term: "Priya", heardAs: ["pre ya"] }], null, 50);
+  assert.equal(seed.priya.updatedAt, 0);
+  const later = dictionaryToRecords([{ term: "Priya", heardAs: ["pre ya"] }, { term: "New", heardAs: [] }], seed, 60);
+  assert.equal(later.priya.updatedAt, 0);
+  assert.equal(later.new.updatedAt, 60);
+});
+
+test("a first-sync seed loses to a remote edit but its heardAs variants are kept", () => {
+  const seed = dictionaryToRecords([{ term: "priya", heardAs: ["Pre Ya", "pria"] }], null, 50);
+  const remote = { priya: { term: "Priya", heardAs: ["pre ya", "preeya"], updatedAt: 10 } };
+  for (const order of [
+    [{ deviceId: "zzz", records: seed }, { deviceId: "aaa", records: remote }],
+    [{ deviceId: "aaa", records: remote }, { deviceId: "zzz", records: seed }],
+  ]) {
+    const merged = mergeRecords(order);
+    assert.equal(merged.priya.term, "Priya");
+    assert.deepEqual(merged.priya.heardAs, ["pre ya", "preeya", "pria"]);
+    assert.ok(merged.priya.updatedAt > 10);
+  }
+});
+
+test("a first-sync seed doesn't bring back a term another device deleted", () => {
+  const seed = dictionaryToRecords([{ term: "Zed", heardAs: ["zedd"] }], null, 50);
+  const merged = mergeRecords([
+    { deviceId: "zzz", records: seed },
+    { deviceId: "aaa", records: { zed: { deleted: true, updatedAt: 5 } } },
+  ]);
+  assert.deepEqual(merged.zed, { deleted: true, updatedAt: 5 });
+  assert.deepEqual(recordsToDictionary(merged), []);
+});
+
+test("two first-sync seeds union their heardAs the same way whatever order they're read in", () => {
+  const a = { deviceId: "aaa", records: dictionaryToRecords([{ term: "Ember", heardAs: ["amber", "embar"] }], null, 1) };
+  const b = { deviceId: "bbb", records: dictionaryToRecords([{ term: "Ember", heardAs: ["Amber", "ember app"] }], null, 2) };
+  const forward = mergeRecords([a, b]);
+  assert.deepEqual(forward, mergeRecords([b, a]));
+  assert.deepEqual(forward.ember.heardAs, ["Amber", "ember app", "embar"]);
+});
+
+test("unioned heardAs is capped at 12", () => {
+  const many = (prefix) => Array.from({ length: 10 }, (_, index) => `${prefix}${index}`);
+  const merged = mergeRecords([
+    { deviceId: "aaa", records: { x: { term: "X", heardAs: many("a"), updatedAt: 0 } } },
+    { deviceId: "bbb", records: { x: { term: "X", heardAs: many("b"), updatedAt: 3 } } },
+  ]);
+  assert.equal(merged.x.heardAs.length, 12);
+  assert.deepEqual(merged.x.heardAs.slice(0, 10), many("b"));
+});

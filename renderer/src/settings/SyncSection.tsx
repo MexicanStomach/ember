@@ -17,6 +17,8 @@ function useSyncState() {
   const [state, setState] = useState<SyncState | null>(null)
   useEffect(() => {
     void window.meetingRecorder.syncStatus().then(setState)
+    // Looks for Drive folders again; the fresh list arrives as a status change.
+    void window.meetingRecorder.detectSyncRoots().catch(() => {})
     return window.meetingRecorder.onSyncStatus(setState)
   }, [])
   return [state, setState] as const
