@@ -155,6 +155,7 @@ class LivePhononTranscriber {
     child.once("close", (code) => {
       if (!this.stopping) this.exitError = new Error(`Phonon server exited with code ${code}: ${this.stderr || "no details"}`);
       this.child = null;
+      if (!this.stopping) this.onExit?.(code);
     });
 
     // The first run downloads and unpacks the model and compiles MLX shaders.

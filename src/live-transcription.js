@@ -15,10 +15,18 @@ function workerPath(app) {
       );
 }
 
+const SAMPLE_RATE = 16000;
+const MIN_TRANSCRIBE_TIMEOUT_MS = 20000;
+
 class LiveParakeetTranscriber {
-  constructor({ app, modelPath }) {
+  constructor({ app, modelPath, spawnImpl = spawn, timers = globalThis }) {
     this.binaryPath = workerPath(app);
     this.modelPath = modelPath;
+    this.spawn = spawnImpl;
+    this.timers = timers;
+    // Called when the worker exits without stop(), so a warm model can be reloaded at once.
+    this.onExit = null;
+    this.stopping = false;
     this.child = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -28,7 +36,8 @@ class LiveParakeetTranscriber {
 
   async start() {
     if (this.child) return;
-    const child = spawn(this.binaryPath, [this.modelPath], {
+    this.stopping = false;
+    const child = this.spawn(this.binaryPath, [this.modelPath], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -45,7 +54,8 @@ class LiveParakeetTranscriber {
           new Error(`Parakeet worker exited with code ${code}: ${this.stderr || "no details"}`),
         );
       }
-      this.child = null;
+      if (this.child === child) this.child = null;
+      if (!this.stopping) this.onExit?.(code);
     });
 
     await new Promise((resolve, reject) => {
@@ -102,8 +112,26 @@ class LiveParakeetTranscriber {
     header.writeUInt32LE(pcm.length, 4);
     const body = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
 
+    // A worker that stops answering would leave dictation "Transcribing" forever.
+    const timeoutMs = Math.max(MIN_TRANSCRIBE_TIMEOUT_MS, (pcm.length / SAMPLE_RATE) * 3000);
+    const child = this.child;
     const result = new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = this.timers.setTimeout(() => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        reject(new Error("Transcription timed out"));
+        child.kill();
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (value) => {
+          this.timers.clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          this.timers.clearTimeout(timer);
+          reject(error);
+        },
+      });
     });
     await new Promise((resolve, reject) => {
       this.child.stdin.write(header);
@@ -115,6 +143,7 @@ class LiveParakeetTranscriber {
   async stop() {
     const child = this.child;
     if (!child) return;
+    this.stopping = true;
     child.stdin.end();
     await new Promise((resolve) => {
       const timeout = setTimeout(() => {

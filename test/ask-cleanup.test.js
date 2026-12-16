@@ -60,7 +60,8 @@ test("dictation pastes the cleaned text", async () => {
   const helper = Object.assign(new EventEmitter(), { setDictating() {}, focus: async () => ({ editable: true, app: "Notes" }), paste: async () => {} });
   const overlay = { show() {}, hide() {}, startCapture: async () => {}, stopCapture: async () => new Float32Array(16000).fill(0.1), cancelCapture() {} };
   const pasted = [];
-  const clipboard = { snapshot: () => null, writeText: (text) => pasted.push(text), readText: () => "", restore() {} };
+  // Like the real clipboard, it reads back what was written: dictation checks the write took.
+  const clipboard = { snapshot: () => null, writeText: (text) => pasted.push(text), readText: () => pasted.at(-1) ?? "", restore() {} };
   const controller = new DictationController({
     helper,
     overlay,

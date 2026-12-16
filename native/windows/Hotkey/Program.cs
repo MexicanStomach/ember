@@ -25,6 +25,18 @@ internal static class Program
     [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormatW(string name);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint mapType);
+    [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(nint hwnd, uint flags);
+    [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(nint hwnd);
+    // Ember's own SendInput carries this tag ("EMBR") so the hook skips only its own keystrokes,
+    // and remaps injected by PowerToys or AutoHotkey still reach the shortcut matcher.
+    const nuint EmberInputTag = 0x454D4252;
+    [DllImport("user32.dll")] static extern nint GetAncestor(nint hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint hwnd, StringBuilder name, int max);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern nint OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(nint handle);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(nint process, uint access, out nint token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(nint token, int infoClass, out int value, int length, out int returned);
 
     delegate bool EnumWindowsProc(nint hwnd, nint parameter);
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
@@ -97,7 +109,9 @@ internal static class Program
     static int pendingCommands;
     static bool inputClosed;
     static readonly Forms.Control Dispatcher = new();
-    static void Emit(object value) { Console.WriteLine(JsonSerializer.Serialize(value)); Console.Out.Flush(); }
+    static int hookCalls;
+    static bool hookFailed;
+    static void Emit(object value) => OutputQueue.Enqueue(JsonSerializer.Serialize(value));
     static void Event(string name, string? slot = null) => Emit(new { @event = name, hotkey = slot });
 
     [STAThread] static void Main(string[] args)
@@ -123,8 +137,12 @@ internal static class Program
         _ = Dispatcher.Handle;
         hook = SetWindowsHookExW(13, Callback, GetModuleHandleW(null), 0);
         if (hook == 0) { Console.Error.WriteLine($"Keyboard hook failed: {Marshal.GetLastWin32Error()}"); Environment.Exit(1); }
-        foreach (var modifier in Modifiers) if (GetAsyncKeyState(modifier.Key) < 0) Held.Add(modifier.Value);
+        RefreshKeyState(-1);
+        var session = new SessionWindow();
         Emit(new { @event = "status", accessibility = true, tap = true });
+        using var watchdog = new Forms.Timer { Interval = 5000 };
+        watchdog.Tick += (_, _) => WatchHook();
+        watchdog.Start();
         using var timer = new Forms.Timer { Interval = 500 };
         timer.Tick += (_, _) => WatchClipboard();
         timer.Start();
@@ -141,15 +159,68 @@ internal static class Program
             }
             Dispatcher.BeginInvoke(() => { inputClosed = true; if (pendingCommands == 0) Forms.Application.ExitThread(); });
         });
-        try { Forms.Application.Run(); } finally { UnhookWindowsHookEx(hook); Dispatcher.Dispose(); }
+        try { Forms.Application.Run(); } finally { UnhookWindowsHookEx(hook); session.Dispose(); Dispatcher.Dispose(); OutputQueue.Complete(); }
+    }
+    // Lock, unlock and remote connects can swallow key-ups, so the key state starts over.
+    sealed class SessionWindow : Forms.NativeWindow, IDisposable
+    {
+        internal SessionWindow() { CreateHandle(new Forms.CreateParams()); WTSRegisterSessionNotification(Handle, 0); }
+        protected override void WndProc(ref Forms.Message message)
+        {
+            if (message.Msg == 0x02B1) ResetKeyState(); // WM_WTSSESSION_CHANGE
+            base.WndProc(ref message);
+        }
+        public void Dispose() { if (Handle != 0) { WTSUnRegisterSessionNotification(Handle); DestroyHandle(); } }
+    }
+    static void ResetKeyState()
+    {
+        Keys.Clear(); Suppressed.Clear();
+        foreach (var pair in Slots.OrderBy(pair => pair.Key)) if (pair.Value.active) { pair.Value.active = false; Event("cancel", pair.Key); }
+        RefreshKeyState(-1);
+    }
+    // A key counts as held if Windows says so, or if Ember swallowed its key-down (Windows then
+    // never records it) and hasn't seen the key-up yet.
+    static bool PhysicallyDown(int vk) => GetAsyncKeyState(vk) < 0 || Suppressed.Contains(vk);
+    // Rebuilt before every hook event, so a modifier whose key-up was lost (Win+L, UAC, a secure
+    // desktop) doesn't stay "held" and block the shortcut. The current key comes from the event.
+    static void RefreshKeyState(int current)
+    {
+        Keys.RemoveWhere(vk => vk != current && !PhysicallyDown(vk));
+        Held.Clear();
+        foreach (var modifier in Modifiers) if (modifier.Key != current && PhysicallyDown(modifier.Key)) Held.Add(modifier.Value);
+    }
+    // Windows silently removes a low-level hook whose callback is too slow. A key pressed since the
+    // last check sets the low bit of GetAsyncKeyState; if the hook saw no event meanwhile, it's gone.
+    static void WatchHook()
+    {
+        bool typed = false;
+        for (int vk = 8; vk < 255; vk++) if ((GetAsyncKeyState(vk) & 1) != 0) typed = true;
+        bool missed = typed && hookCalls == 0;
+        hookCalls = 0;
+        if (hook == 0 || missed) ReinstallHook();
+    }
+    static void ReinstallHook()
+    {
+        if (hook != 0) UnhookWindowsHookEx(hook);
+        hook = SetWindowsHookExW(13, Callback, GetModuleHandleW(null), 0);
+        if (hook == 0) {
+            Console.Error.WriteLine($"Keyboard hook reinstall failed: {Marshal.GetLastWin32Error()}");
+            if (!hookFailed) { hookFailed = true; Emit(new { @event = "status", accessibility = true, tap = false }); }
+            return;
+        }
+        RefreshKeyState(-1);
+        Emit(new { @event = "hook-reinstalled", type = "hook-reinstalled" });
+        if (hookFailed) { hookFailed = false; Emit(new { @event = "status", accessibility = true, tap = true }); }
     }
     static nint OnKey(int code, nint message, nint data)
     {
+        hookCalls++;
         if (code < 0) return CallNextHookEx(hook, code, message, data);
         var key = Marshal.PtrToStructure<KeyEvent>(data);
-        if ((key.flags & 0x10) != 0) return CallNextHookEx(hook, code, message, data); // Ignore injected copy/paste.
+        if ((key.flags & 0x10) != 0 && key.extra == EmberInputTag) return CallNextHookEx(hook, code, message, data); // Ember's own copy/paste.
         bool down = message == 0x100 || message == 0x104;
         int vk = (int)key.vk;
+        RefreshKeyState(vk);
         bool repeat = down && !Keys.Add(vk);
         if (!down) Keys.Remove(vk);
         bool modifier = Modifiers.TryGetValue(vk, out var modifierName);
@@ -183,6 +254,8 @@ internal static class Program
                 } else if (slot.active && down && !repeat) { slot.active = false; Event("cancel", pair.Key); }
             }
         }
+        // Its key-up is swallowed too, so the app never sees half a keystroke.
+        if (swallow && down) Suppressed.Add(vk);
         return swallow ? 1 : CallNextHookEx(hook, code, message, data);
     }
     static void FinishCapture(int? keyCode, string? keyName) {
@@ -203,22 +276,61 @@ internal static class Program
         var result=await inspection;
         return GetForegroundWindow()==foreground?result:ForegroundInfo(GetForegroundWindow());
     }
+    // Mirrors WINDOWS_TERMINALS in src/hotkey.js. Terminals draw their own text, so UI Automation
+    // can't find a focused field; they still get a paste.
+    static readonly string[] Terminals = ["windowsterminal", "wezterm-gui", "alacritty", "conhost", "cmd", "powershell", "pwsh", "mintty", "putty", "kitty"];
+    // TokenElevation of a process, false when it can't be read.
+    static bool IsElevated(uint pid)
+    {
+        nint process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (process == 0) return false;
+        try {
+            if (!OpenProcessToken(process, 0x0008, out var token)) return false; // TOKEN_QUERY
+            try { return GetTokenInformation(token, 20, out int elevation, sizeof(int), out _) && elevation != 0; } // TokenElevation
+            finally { CloseHandle(token); }
+        } finally { CloseHandle(process); }
+    }
+    static readonly bool SelfElevated = IsElevated((uint)Environment.ProcessId);
     static Dictionary<string, object?> ForegroundInfo(nint foreground)
     {
-        var info=new Dictionary<string,object?>{["event"]="focus",["editable"]=false,["secure"]=true,["accessibility"]=true,["focusFound"]=false,["chromium"]=false};
+        var info=new Dictionary<string,object?>{["event"]="focus",["editable"]=false,["secure"]=true,["accessibility"]=true,["focusFound"]=false,["chromium"]=false,["elevated"]=false};
         GetWindowThreadProcessId(foreground,out var pid);info["pid"]=pid;
+        var className=new StringBuilder(256);GetClassNameW(foreground,className,className.Capacity);
+        info["windowClass"]=className.ToString();info["topLevelHwnd"]=GetAncestor(foreground,2).ToInt64(); // GA_ROOT
+        // Windows silently drops Ember's keystrokes into a window running with higher privileges.
+        try{info["elevated"]=pid!=0 && !SelfElevated && IsElevated(pid);}catch(Exception e){Console.Error.WriteLine($"Elevation check: {e.Message}");}
+        bool chromiumWindow=className.ToString().StartsWith("Chrome_WidgetWin_",StringComparison.Ordinal);
+        info["chromium"]=chromiumWindow;
         try{
             using var process=Process.GetProcessById((int)pid);info["app"]=process.ProcessName;info["bundleId"]=process.ProcessName.ToLowerInvariant();
-            info["chromium"]=new[]{"chrome","msedge","brave","electron","code","discord"}.Contains(process.ProcessName.ToLowerInvariant());
+            info["chromium"]=chromiumWindow || new[]{"chrome","msedge","brave","electron","code","discord"}.Contains(process.ProcessName.ToLowerInvariant());
         }catch(Exception e){Console.Error.WriteLine($"Foreground inspection: {e.Message}");}
         return info;
+    }
+    // The focused element belongs to the foreground window when its nearest window handle has the
+    // same top-level window. Process ids differ for WebView2, ApplicationFrameHost and consoles.
+    static bool BelongsTo(AutomationElement element, uint pid, nint foreground)
+    {
+        if (element.Current.ProcessId == pid) return true;
+        var root = GetAncestor(foreground, 2);
+        var walker = TreeWalker.RawViewWalker;
+        AutomationElement? current = element;
+        for (int depth = 0; current != null && depth < 64; depth++) {
+            int handle = current.Current.NativeWindowHandle;
+            if (handle != 0) return root != 0 && GetAncestor(handle, 2) == root;
+            current = walker.GetParent(current);
+        }
+        return false;
     }
     static Dictionary<string, object?> InspectFocus(nint foreground)
     {
         var info=ForegroundInfo(foreground);GetWindowThreadProcessId(foreground,out var pid);
         try {
             var element = AutomationElement.FocusedElement;
-            if (element == null || element.Current.ProcessId != pid) return info;
+            if (element == null || !BelongsTo(element, pid, foreground)) {
+                if (info.GetValueOrDefault("bundleId") is string bundle && Terminals.Contains(bundle)) info["secure"] = false;
+                return info;
+            }
             var current = element.Current;
             info["focusFound"] = true; info["secure"] = current.IsPassword; info["role"] = current.ControlType.ProgrammaticName;
             if (current.IsPassword) return info;
@@ -266,10 +378,14 @@ internal static class Program
         }
         return null;
     });
-    static void PressControl(int key)
+    static void PressControl(int key) => PressKeys(17, key);
+    static void PressKeys(int modifierVk, int key)
     {
-        Input Make(int vk, bool up) => new() { type = 1, value = new InputUnion { keyboard = new KeyboardInput { vk=(ushort)vk, flags=up ? 2u : 0u } } };
-        var inputs = new[] { Make(17, false), Make(key, false), Make(key, true), Make(17, true) };
+        // Scan codes are set because some apps (terminals, remote desktops, games) read only those.
+        // Insert is an extended key and needs KEYEVENTF_EXTENDEDKEY to be told apart from Numpad 0.
+        Input Make(int vk, bool up) => new() { type = 1, value = new InputUnion { keyboard = new KeyboardInput {
+            vk=(ushort)vk, scan=(ushort)MapVirtualKeyW((uint)vk, 0), flags=(up ? 2u : 0u) | (vk == 45 ? 1u : 0u), extra=EmberInputTag } } };
+        var inputs = new[] { Make(modifierVk, false), Make(key, false), Make(key, true), Make(modifierVk, true) };
         if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length)
             throw new InvalidOperationException("Windows blocked input into the foreground app. Elevated apps require matching privileges.");
     }
@@ -314,8 +430,22 @@ internal static class Program
                 case "watchPointer": watchingPointer = command.GetProperty("active").GetBoolean(); break;
                 case "browserUrl": Emit(new { id, url = await BrowserUrl(command.GetProperty("process").GetString()) }); return;
                 case "focus": var focus = await Focus(); focus["id"] = id; Emit(focus); return;
-                case "paste": if ((bool)(await Focus())["secure"]!) throw new InvalidOperationException("Cannot paste into an unknown or password field"); PressControl(86); break;
-                case "copy": if ((bool)(await Focus())["secure"]!) throw new InvalidOperationException("Cannot copy from an unknown or password field"); PressControl(67); break;
+                case "paste": {
+                    var target = await Focus();
+                    if ((bool)target["elevated"]!) throw new InvalidOperationException("This window is running as administrator, so Windows blocks pasting into it");
+                    if ((bool)target["secure"]!) throw new InvalidOperationException("Cannot paste into an unknown or password field");
+                    string keys = command.TryGetProperty("keys", out var keysValue) && keysValue.ValueKind == JsonValueKind.String ? keysValue.GetString()! : "ctrl+v";
+                    if (keys == "shift+insert") PressKeys(16, 45);
+                    else if (keys == "ctrl+v") PressControl(86);
+                    else throw new InvalidOperationException($"Unsupported paste keys: {keys}");
+                    break;
+                }
+                case "copy": {
+                    var target = await Focus();
+                    if ((bool)target["elevated"]!) throw new InvalidOperationException("This window is running as administrator, so Windows blocks copying from it");
+                    if ((bool)target["secure"]!) throw new InvalidOperationException("Cannot copy from an unknown or password field");
+                    PressControl(67); break;
+                }
                 case "activate": using (var process = Process.GetProcessById(command.GetProperty("pid").GetInt32())) {
                     if (!SetForegroundWindow(process.MainWindowHandle)) throw new InvalidOperationException("Windows refused foreground activation");
                 } break;

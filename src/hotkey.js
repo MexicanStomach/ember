@@ -18,6 +18,11 @@ const ALWAYS_PASTE_BUNDLE_IDS = new Set([
   "com.github.wez.wezterm",
 ]);
 
+// Windows reports the lowercased process name as the bundle id. Terminals don't expose an
+// editable UI Automation element, so they always get a paste; mintty and PuTTY paste on Shift+Insert.
+const WINDOWS_TERMINALS = ["windowsterminal", "wezterm-gui", "alacritty", "conhost", "cmd", "powershell", "pwsh", "mintty", "putty", "kitty"];
+const SHIFT_INSERT_TERMINALS = new Set(["mintty", "putty"]);
+
 const MODIFIER_ORDER = [
   "fn",
   "leftControl",
@@ -107,12 +112,24 @@ function hotkeyHelperPath(app) {
   return nativeHelperPath(app, "hotkey");
 }
 
+// A crashing helper restarts after 1, 2, 4, 8, then every 30 s. A minute of uptime resets the count.
+const RESTART_DELAYS_MS = [1000, 2000, 4000, 8000, 30000];
+const HEALTHY_UPTIME_MS = 60000;
+const MAX_RESTART_FAILURES = 5;
+const UNAVAILABLE_MESSAGE = "Dictation hotkey unavailable — restart Ember";
+
 // Runs the native helper and turns its JSON lines into events and request/response calls.
 class HotkeyHelper extends EventEmitter {
-  constructor({ binaryPath, spawnImpl = spawn }) {
+  constructor({ binaryPath, spawnImpl = spawn, timers = globalThis }) {
     super();
     this.binaryPath = binaryPath;
     this.spawn = spawnImpl;
+    this.timers = timers;
+    this.failures = 0;
+    this.unavailable = false;
+    this.helperTap = false;
+    this.restartTimer = null;
+    this.uptimeTimer = null;
     this.child = null;
     this.buffer = "";
     this.nextId = 1;
@@ -128,29 +145,68 @@ class HotkeyHelper extends EventEmitter {
   start() {
     if (this.child) return;
     this.stopping = false;
+    this.timers.clearTimeout(this.restartTimer);
+    this.restartTimer = null;
     const child = this.spawn(this.binaryPath, [], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     this.child = child;
-    child.stdout.on("data", (chunk) => this.#onData(chunk));
-    child.stderr.on("data", (chunk) => console.error(`hotkey helper: ${chunk}`.trim()));
-    child.once("error", (error) => this.emit("error", error));
-    child.once("close", (code) => {
-      this.child = null;
+    let gone = false;
+    const onGone = (code) => {
+      if (gone) return;
+      gone = true;
+      this.timers.clearTimeout(this.uptimeTimer);
+      this.uptimeTimer = null;
+      if (this.child === child) this.child = null;
       for (const waiter of this.pending.values()) waiter.reject(new Error("Hotkey helper stopped."));
       this.pending.clear();
       if (!this.stopping) {
         this.emit("error", new Error(`Hotkey helper exited with code ${code}`));
-        setTimeout(() => {
-          if (!this.stopping) this.start();
-        }, 1000);
+        this.#scheduleRestart();
       }
+    };
+    child.stdout.on("data", (chunk) => this.#onData(chunk));
+    child.stderr.on("data", (chunk) => console.error(`hotkey helper: ${chunk}`.trim()));
+    child.once("error", (error) => {
+      this.emit("error", error);
+      // The binary couldn't be started at all (missing, blocked by antivirus): no close follows.
+      if (child.pid == null) onGone(error.code || "spawn error");
     });
+    child.once("close", onGone);
+    this.uptimeTimer = this.timers.setTimeout(() => {
+      this.uptimeTimer = null;
+      this.failures = 0;
+      if (this.unavailable) {
+        this.unavailable = false;
+        this.status = { accessibility: this.status.accessibility, tap: this.helperTap };
+        this.emit("status", { event: "status", ...this.status });
+      }
+    }, HEALTHY_UPTIME_MS);
+    this.uptimeTimer?.unref?.();
     for (const [name, hotkey] of this.hotkeys) this.#send({ cmd: "setHotkey", hotkey, name });
     if (this.watchingPasteboard) this.#send({ cmd: "watchPasteboard", active: true });
     if (this.watchingPointer) this.#send({ cmd: "watchPointer", active: true });
+    if (this.escapeOwners?.size) this.#send({ cmd: "setDictating", active: true });
+  }
+
+  #scheduleRestart() {
+    this.failures += 1;
+    const delay = RESTART_DELAYS_MS[Math.min(this.failures, RESTART_DELAYS_MS.length) - 1];
+    if (this.failures >= MAX_RESTART_FAILURES && !this.unavailable) {
+      this.unavailable = true;
+      this.status = { accessibility: this.status.accessibility, tap: false, message: UNAVAILABLE_MESSAGE };
+      this.emit("status", { event: "status", ...this.status });
+    }
+    this.restartTimer = this.timers.setTimeout(() => {
+      this.restartTimer = null;
+      if (!this.stopping) this.start();
+    }, delay);
   }
 
   stop() {
     this.stopping = true;
+    this.timers.clearTimeout(this.restartTimer);
+    this.timers.clearTimeout(this.uptimeTimer);
+    this.restartTimer = null;
+    this.uptimeTimer = null;
     this.child?.stdin.end();
     this.child?.kill();
     this.child = null;
@@ -207,7 +263,11 @@ class HotkeyHelper extends EventEmitter {
         continue;
       }
       if (message.event === "status") {
-        this.status = { accessibility: Boolean(message.accessibility), tap: Boolean(message.tap) };
+        this.helperTap = Boolean(message.tap);
+        // After repeated crashes, keep reporting the problem until the helper has stayed up.
+        this.status = this.unavailable
+          ? { accessibility: Boolean(message.accessibility), tap: false, message: UNAVAILABLE_MESSAGE }
+          : { accessibility: Boolean(message.accessibility), tap: this.helperTap };
       }
       // Dictation's shortcut reports plain "down"/"up"; other shortcuts are prefixed, e.g. "ask:down".
       if (message.hotkey && message.hotkey !== "dictate" && ["down", "up", "cancel"].includes(message.event)) {
@@ -290,8 +350,9 @@ class HotkeyHelper extends EventEmitter {
     return this.#request({ cmd: "focus" });
   }
 
-  paste() {
-    return this.#request({ cmd: "paste" });
+  // keys: "ctrl+v" (the default) or "shift+insert" (Windows terminals such as mintty and PuTTY).
+  paste(keys) {
+    return this.#request(keys && keys !== "ctrl+v" ? { cmd: "paste", keys } : { cmd: "paste" });
   }
 
   copy() {
@@ -299,23 +360,31 @@ class HotkeyHelper extends EventEmitter {
   }
 }
 
-// "paste": a text field is focused. "paste-and-copy": probably a text field, but the app's
+// mode "paste": a text field is focused. "paste-and-copy": probably a text field, but the app's
 // accessibility info can't be trusted (Chromium, Electron), so the text also stays on the
-// clipboard in case nothing received it. "copy": no text field.
+// clipboard in case nothing received it. "copy": no text field, with the reason why.
+// pasteKeys is set for Windows terminals, whose paste shortcut differs between apps.
 function deliveryFor(focus) {
-  if (!focus || focus.secure) return "copy";
-  if (focus.editable || ALWAYS_PASTE_BUNDLE_IDS.has(focus.bundleId)) return "paste";
-  if (focus.chromium) return "paste-and-copy";
-  return "copy";
+  if (!focus) return { mode: "copy", reason: "unknown" };
+  // Windows blocks keystrokes from Ember into a window running as administrator, silently.
+  if (focus.elevated) return { mode: "copy", reason: "elevated" };
+  if (focus.secure) return { mode: "copy", reason: "secure" };
+  if (WINDOWS_TERMINALS.includes(focus.bundleId)) {
+    return { mode: "paste", pasteKeys: SHIFT_INSERT_TERMINALS.has(focus.bundleId) ? "shift+insert" : "ctrl+v" };
+  }
+  if (focus.editable || ALWAYS_PASTE_BUNDLE_IDS.has(focus.bundleId)) return { mode: "paste" };
+  if (focus.chromium) return { mode: "paste-and-copy" };
+  return { mode: "copy", reason: "no-field" };
 }
 
 function canPasteInto(focus) {
-  return deliveryFor(focus) !== "copy";
+  return deliveryFor(focus).mode !== "copy";
 }
 
 module.exports = {
   DEFAULT_HOTKEY,
   HotkeyHelper,
+  WINDOWS_TERMINALS,
   canPasteInto,
   deliveryFor,
   hotkeyHelperPath,

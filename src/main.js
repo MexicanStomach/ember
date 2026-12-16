@@ -880,7 +880,9 @@ function rebuildMenu() {
       { type: "separator" },
       {
         label: settings?.dictationEnabled
-          ? hotkeyHelper && hotkeyHelper.status.tap === false
+          ? hotkeyHelper?.unavailable
+            ? hotkeyHelper.status.message
+            : hotkeyHelper && hotkeyHelper.status.tap === false
             ? "Dictation needs Accessibility access"
             : `Dictation: ${hotkeyLabel(settings.dictationHotkey)} (${settings.dictationMode === "toggle" ? "press" : "hold"})`
           : "Dictation off",
@@ -1439,7 +1441,11 @@ async function transcribeDictation(input) {
       await fsp.rm(wavPath, { force: true });
     }
   }
+  // The warm model is reloading (after a crash, or just after login).
+  const loading = transcribers.isLoading(model);
+  if (loading) dictationOverlay?.show("transcribing", "Loading speech model…");
   const transcriber = await transcribers.acquire(model);
+  if (loading) dictationOverlay?.show("transcribing");
   try {
     // Phonon-2 splits long audio itself; the Parakeet worker takes at most 30 s at a time.
     const pieces = model.type === "parakeet" ? splitForTranscription(samples) : [samples];
@@ -1456,7 +1462,7 @@ function ensureHotkeyHelper() {
   hotkeyHelper = new HotkeyHelper({ binaryPath: hotkeyHelperPath(app) });
   hotkeyHelper.on("error", (error) => console.error("Hotkey helper:", error.message));
   // Offline mode: start loading the model while you're still speaking.
-  const warmAi = (needed) => () => settings.aiLocal && settings.aiKey && needed() && void localAI?.warm();
+  const warmAi = (needed) => () => settings?.aiLocal && settings.aiKey && needed() && void localAI?.warm();
   hotkeyHelper.on("down", warmAi(() => settings.dictationCleanup === "ai"));
   hotkeyHelper.on("ask:down", warmAi(() => true));
   hotkeyHelper.on("command:down", warmAi(() => true));
@@ -1499,7 +1505,10 @@ function ensureHotkeyHelper() {
     clipboard: clipboardAccess,
     getSettings: () => settings,
     preflight: () =>
-      voiceAsk?.capturing || commandMode?.busy
+      // The helper starts before settings load on Windows, so the first press after login is heard.
+      !settings
+        ? "Ember is still starting"
+        : voiceAsk?.capturing || commandMode?.busy
         ? "Finish what you're saying first"
         : activeTranscriptionModel()
           ? null
@@ -1564,9 +1573,9 @@ function ensureHotkeyHelper() {
     if (!secure) remember({ text, app, kind: "dictation" });
     void usageStats?.recordDictation(text).then(() => recorderWindow?.webContents.send("dashboard:changed"));
   });
-  dictation.on("delivery", ({ delivery, focus }) =>
+  dictation.on("delivery", ({ delivery, reason, focus }) =>
     console.log(
-      `Dictation ${delivery} → ${focus?.app || "unknown app"} (${focus?.bundleId || "?"}) role=${focus?.role || "none"} editable=${focus?.editable} chromium=${focus?.chromium} focusFound=${focus?.focusFound}`,
+      `Dictation ${delivery}${reason ? ` (${reason})` : ""} → ${focus?.app || "unknown app"} (${focus?.bundleId || "?"}) role=${focus?.role || "none"} editable=${focus?.editable} chromium=${focus?.chromium} focusFound=${focus?.focusFound}`,
     ),
   );
   dictation.on("error", (error) => console.error("Dictation failed:", error.message));
@@ -1579,6 +1588,8 @@ function dictationStatus() {
     running: Boolean(hotkeyHelper?.child),
     accessibility: hotkeyHelper?.status.accessibility ?? null,
     tap: hotkeyHelper?.status.tap ?? null,
+    // Set when the helper keeps crashing: "Dictation hotkey unavailable — restart Ember".
+    message: hotkeyHelper?.status.message ?? null,
     hotkeyLabel: hotkeyLabel(settings?.dictationHotkey),
   };
 }
@@ -4588,6 +4599,12 @@ app.whenReady().then(async () => {
     defaults: environmentSettings,
   });
   await settingsStore.load();
+  // Windows: install the keyboard hook and the dictation shortcut before knowledge indexing and
+  // model detection, so presses right after login are heard.
+  if (process.platform === "win32") {
+    const persisted = settingsStore.runtime();
+    if (persisted.dictationEnabled) ensureHotkeyHelper().setHotkey(persisted.dictationHotkey);
+  }
   modelManager.on("progress", (progress) => {
     sendToPanels("models:progress", progress);
   });
