@@ -2,27 +2,45 @@
 // Windows: a virtual drive (G: by default, any letter D–Z), or <home>\My Drive in mirror mode.
 // macOS: ~/Library/CloudStorage/GoogleDrive-<account>/My Drive, one per signed-in account.
 
-const fs = require("node:fs");
+const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 
-function isDirectory(candidate) {
+// A disconnected network drive can take many seconds to fail a stat, so each one gets this long.
+const STAT_TIMEOUT_MS = 1500;
+
+async function isDirectory(candidate) {
   try {
-    return fs.statSync(candidate).isDirectory();
+    return (await fsp.stat(candidate)).isDirectory();
   } catch {
     return false;
   }
 }
 
-function readDir(directory) {
+async function readDir(directory) {
   try {
-    return fs.readdirSync(directory);
+    return await fsp.readdir(directory);
   } catch {
     return [];
   }
 }
 
-function detectGoogleDriveRoots({ platform = process.platform, home = os.homedir(), exists = isDirectory, listDir = readDir } = {}) {
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  return Promise.race([Promise.resolve(promise).catch(() => false), timeout]).finally(() => clearTimeout(timer));
+}
+
+/** Resolves to the candidate folders that exist, checked in parallel, each within timeoutMs. */
+async function detectGoogleDriveRoots({
+  platform = process.platform,
+  home = os.homedir(),
+  exists = isDirectory,
+  listDir = readDir,
+  timeoutMs = STAT_TIMEOUT_MS,
+} = {}) {
   const candidates = [];
   if (platform === "win32") {
     for (let code = "D".charCodeAt(0); code <= "Z".charCodeAt(0); code += 1) {
@@ -31,11 +49,12 @@ function detectGoogleDriveRoots({ platform = process.platform, home = os.homedir
     candidates.push(path.win32.join(home, "My Drive"));
   } else if (platform === "darwin") {
     const cloudStorage = path.join(home, "Library", "CloudStorage");
-    for (const name of listDir(cloudStorage).sort()) {
+    for (const name of [...(await withTimeout(listDir(cloudStorage), timeoutMs) || [])].sort()) {
       if (name.startsWith("GoogleDrive-")) candidates.push(path.join(cloudStorage, name, "My Drive"));
     }
   }
-  return candidates.filter((candidate) => exists(candidate));
+  const found = await Promise.all(candidates.map((candidate) => withTimeout(exists(candidate), timeoutMs)));
+  return candidates.filter((_candidate, index) => found[index] === true);
 }
 
-module.exports = { detectGoogleDriveRoots };
+module.exports = { detectGoogleDriveRoots, STAT_TIMEOUT_MS };

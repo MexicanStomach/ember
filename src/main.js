@@ -4638,10 +4638,18 @@ app.on("second-instance", () => showControlsWindow());
 
 // Google Drive folder sync (src/sync/): dictionary, templates and library metadata through
 // <Drive>/Ember/sync, notes through <Drive>/Ember/Meetings, finished recordings to Ember/Recordings.
+// Drive folders found on this computer. Looking can be slow (a disconnected network drive), so it
+// runs only at startup and when Settings asks, never on every status change.
+let driveRoots = [];
+async function detectDriveRoots() {
+  driveRoots = await detectGoogleDriveRoots();
+  return driveRoots;
+}
 function syncState() {
-  return { ...appSync.status(), ...settings.sync, notesDir: settings.notesDir, roots: detectGoogleDriveRoots() };
+  return { ...appSync.status(), ...settings.sync, notesDir: settings.notesDir, roots: driveRoots };
 }
 function startAppSync() {
+  void detectDriveRoots().then(() => sendToPanels("sync:status-changed", syncState()), () => {});
   appSync = new AppSync({
     userDataDir: app.getPath("userData"),
     appVersion: app.getVersion(),
@@ -4688,7 +4696,11 @@ async function syncRecordingOut(id) {
   }
 }
 ipcMain.handle("sync:status", () => syncState());
-ipcMain.handle("sync:detect-roots", () => detectGoogleDriveRoots());
+ipcMain.handle("sync:detect-roots", async () => {
+  const roots = await detectDriveRoots();
+  if (appSync) sendToPanels("sync:status-changed", syncState());
+  return roots;
+});
 ipcMain.handle("sync:choose-root", async () => {
   const result = await dialog.showOpenDialog(BrowserWindow.getFocusedWindow() || settingsWindow, {
     title: "Choose your Google Drive folder",

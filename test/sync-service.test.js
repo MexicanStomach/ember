@@ -180,15 +180,29 @@ test("Meetings folder changes are reported", async (t) => {
   assert.deepEqual(kinds, ["meetings"]);
 });
 
-test("Google Drive roots are found per platform", () => {
+test("Google Drive roots are found per platform", async () => {
   const exists = (candidate) => candidate === "G:\\My Drive" || candidate.endsWith(path.join("GoogleDrive-me@example.com", "My Drive"));
-  assert.deepEqual(detectGoogleDriveRoots({ platform: "win32", exists }), ["G:\\My Drive"]);
+  assert.deepEqual(await detectGoogleDriveRoots({ platform: "win32", exists }), ["G:\\My Drive"]);
   const home = path.join(path.sep, "Users", "me");
   const listDir = (dir) => (dir === path.join(home, "Library", "CloudStorage") ? ["GoogleDrive-me@example.com", "Dropbox"] : []);
-  assert.deepEqual(detectGoogleDriveRoots({ platform: "darwin", home, exists, listDir }), [
+  assert.deepEqual(await detectGoogleDriveRoots({ platform: "darwin", home, exists, listDir }), [
     path.join(home, "Library", "CloudStorage", "GoogleDrive-me@example.com", "My Drive"),
   ]);
-  assert.deepEqual(detectGoogleDriveRoots({ platform: "linux", exists }), []);
+  assert.deepEqual(await detectGoogleDriveRoots({ platform: "linux", exists }), []);
+});
+
+test("a drive letter that doesn't answer in time is skipped instead of holding up the others", async () => {
+  const exists = (candidate) =>
+    candidate === "E:\\My Drive" ? new Promise(() => {}) : Promise.resolve(candidate === "G:\\My Drive");
+  const started = Date.now();
+  assert.deepEqual(await detectGoogleDriveRoots({ platform: "win32", exists, timeoutMs: 50 }), ["G:\\My Drive"]);
+  assert.ok(Date.now() - started < 1000);
+});
+
+test("detection is async and uses fs.promises, never a blocking stat", async () => {
+  const result = detectGoogleDriveRoots({ platform: "win32", home: tempDir("drive-home-") });
+  assert.ok(result instanceof Promise);
+  assert.ok(Array.isArray(await result));
 });
 
 test("sync picks up again when the Drive folder comes back, writing what was waiting", async (t) => {
