@@ -222,3 +222,23 @@ test("the second device to turn sync on keeps both devices' heardAs and doesn't 
     assert.deepEqual(each.store.runtime().dictionary, [{ term: "Priya", heardAs: ["pre ya", "preeya", "pria"] }]);
   }
 });
+
+test("turning sync off puts the notes folder back to the one from before, if it's still there", async () => {
+  const userDataDir = tempDir("sync-settings-");
+  const old = path.join(userDataDir, "old");
+  fs.mkdirSync(old);
+  const store = await new SettingsStore({ filePath: path.join(userDataDir, "settings.json"), safeStorage, defaults: { notesDir: old } }).load();
+  const root = tempDir("sync-root-");
+  await store.save({ sync: { enabled: true, root } });
+  assert.equal(store.runtime().notesDir, path.join(root, "Ember", "Meetings"));
+  await store.save({ sync: { enabled: false } });
+  assert.equal(store.runtime().notesDir, old);
+  assert.equal(store.runtime().sync.enabled, false);
+
+  // A notes folder chosen by hand outside the sync folder is left alone.
+  await store.save({ sync: { enabled: true } });
+  const chosen = path.join(userDataDir, "chosen");
+  await store.save({ notesDir: chosen });
+  await store.save({ sync: { enabled: false } });
+  assert.equal(store.runtime().notesDir, chosen);
+});

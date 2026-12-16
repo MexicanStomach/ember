@@ -334,6 +334,12 @@ class SettingsStore {
         }
         this.data.notesDir = meetings;
       }
+      // Turning it off puts notes back where they went before, if that folder is still there.
+      if (current.enabled && !next.enabled && current.previousNotesDir) {
+        const stillThere = await fs.stat(current.previousNotesDir).then((stat) => stat.isDirectory(), () => false);
+        const notesDir = this.data.notesDir || this.defaults.notesDir;
+        if (stillThere && (!notesDir || isInside(notesDir, current.root))) this.data.notesDir = current.previousNotesDir;
+      }
       this.data.sync = next;
     }
     if (update.customTemplates && typeof update.customTemplates === "object") {
