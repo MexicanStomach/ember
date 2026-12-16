@@ -17,7 +17,7 @@ on:
         type: string
         required: false
   push:
-    branches: ['main', 'codex/windows-port']
+    branches: ['main', 'codex/windows-port', 'personal']
     paths: ['native/windows/**', 'src/**', 'renderer/**', 'test/**', 'scripts/*windows*', 'scripts/patch-word-extractor.js', 'package*.json', 'native/parakeet-worker/**', '.github/workflows/windows-native.yml']
   pull_request:
     paths: ['native/windows/**', 'src/**', 'renderer/**', 'test/**', 'scripts/*windows*', 'scripts/patch-word-extractor.js', 'package*.json', 'native/parakeet-worker/**', '.github/workflows/windows-native.yml']
@@ -213,6 +213,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare ONNX runtime library folders
+        # ort-sys copies DirectML/ONNX DLLs into examples/ and deps/ and panics when they are missing.
+        shell: pwsh
+        run: |
+          foreach ($d in 'examples','deps','build/examples','build/deps') { New-Item -ItemType Directory -Force -Path "native/parakeet-worker/target/release/$d" | Out-Null }
       - name: Build CPU transcription worker and bundled ONNX runtime
         run: cargo build --release --locked --manifest-path native/parakeet-worker/Cargo.toml
       - uses: actions/upload-artifact@v4
@@ -311,7 +316,8 @@ jobs:
           if-no-files-found: warn
       - name: Download predecessor Windows installer for replacement acceptance
         id: predecessor_installer
-        if: ${{ !cancelled() && steps.windows_package_build.conclusion == 'success' }}
+        # The predecessor artifact lives in the upstream repository; forks skip replacement acceptance.
+        if: ${{ !cancelled() && steps.windows_package_build.conclusion == 'success' && github.repository == 'lucassynnott/ember' }}
         uses: actions/download-artifact@v4
         with:
           name: ember-windows-installers-x64
@@ -330,6 +336,7 @@ jobs:
           path: dist/windows-installed-startup-evidence/
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.windows_package_build.conclusion == 'success' }}
         with:
           name: ember-windows-installers-x64
           path: |
