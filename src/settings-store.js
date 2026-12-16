@@ -73,6 +73,18 @@ class SettingsStore {
     return { notesDestination, notionSyncEnabled: notesDestination !== "folder" };
   }
 
+  // Google Drive folder sync. Turning it on points the notes folder at <root>/Ember/Meetings.
+  syncSettings() {
+    const sync = this.data.sync && typeof this.data.sync === "object" ? this.data.sync : {};
+    const root = typeof sync.root === "string" && sync.root ? sync.root : null;
+    return {
+      enabled: Boolean(sync.enabled && root),
+      root,
+      syncRecordings: sync.syncRecordings === true,
+      previousNotesDir: typeof sync.previousNotesDir === "string" ? sync.previousNotesDir : null,
+    };
+  }
+
   runtime() {
     return {
       notesDir: this.data.notesDir || this.defaults.notesDir,
@@ -137,6 +149,7 @@ class SettingsStore {
       aiProvider: this.data.aiProvider === "local" ? "local" : "openrouter",
       noteTemplate: this.data.noteTemplate || "auto",
       customTemplates: normalizeCustomTemplates(this.data.customTemplates),
+      sync: this.syncSettings(),
       localAiModelId: this.data.localAiModelId || "gemma-4-e2b-text",
       liveNudgeFrequency: ["often", "normal", "rarely"].includes(this.data.liveNudgeFrequency) ? this.data.liveNudgeFrequency : "normal",
       speakerSeparation: this.data.speakerSeparation ?? true,
@@ -222,6 +235,7 @@ class SettingsStore {
       aiProvider: runtime.aiProvider,
       noteTemplate: runtime.noteTemplate,
       customTemplates: runtime.customTemplates,
+      sync: runtime.sync,
       localAiModelId: runtime.localAiModelId,
       liveNudgeFrequency: runtime.liveNudgeFrequency,
       learnZoomVoices: runtime.learnZoomVoices,
@@ -304,6 +318,23 @@ class SettingsStore {
     if (typeof update.liveNudges === "boolean") this.data.liveNudges = update.liveNudges;
     if (["local", "openrouter"].includes(update.aiProvider)) this.data.aiProvider = update.aiProvider;
     if (typeof update.noteTemplate === "string" && /^[a-z0-9-]{2,40}$/.test(update.noteTemplate)) this.data.noteTemplate = update.noteTemplate;
+    if (update.sync && typeof update.sync === "object") {
+      const current = this.syncSettings();
+      const next = { ...current };
+      if (typeof update.sync.enabled === "boolean") next.enabled = update.sync.enabled;
+      if (typeof update.sync.root === "string" && update.sync.root.trim()) next.root = path.resolve(update.sync.root);
+      if (typeof update.sync.syncRecordings === "boolean") next.syncRecordings = update.sync.syncRecordings;
+      if (!next.root) next.enabled = false;
+      if (next.enabled && (!current.enabled || current.root !== next.root)) {
+        const meetings = path.join(next.root, "Ember", "Meetings");
+        const before = this.data.notesDir || this.defaults.notesDir;
+        if (before && path.resolve(before) !== meetings && !path.resolve(before).startsWith(path.resolve(next.root) + path.sep)) {
+          next.previousNotesDir = path.resolve(before);
+        }
+        this.data.notesDir = meetings;
+      }
+      this.data.sync = next;
+    }
     if (update.customTemplates && typeof update.customTemplates === "object") {
       // Changed templates get a new timestamp and removed ones become tombstones, for sync.
       const values = {};

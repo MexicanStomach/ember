@@ -109,6 +109,7 @@ function getSettings(overrides = {}) {
     aiProvider: overrides.aiProvider === "local" ? "local" : "openrouter",
     noteTemplate: overrides.noteTemplate || "auto",
     customTemplates: overrides.customTemplates || {},
+    sync: overrides.sync || { enabled: false, root: null, syncRecordings: false, previousNotesDir: null },
     localAiModelId: overrides.localAiModelId || "gemma-4-e2b-text",
     learnZoomVoices: overrides.learnZoomVoices ?? true,
     notionDataSourceId: overrides.notionDataSourceId || process.env.NOTION_DATA_SOURCE_ID || "",

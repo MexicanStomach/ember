@@ -68,7 +68,7 @@ function isDirectory(candidate) {
 }
 
 class SyncService extends EventEmitter {
-  constructor({ root, userDataDir, deviceName, platform = process.platform, appVersion = "", pollMs = 45_000, debounceMs = 2_000, watch = true, now = Date.now }) {
+  constructor({ root, userDataDir, deviceName, platform = process.platform, appVersion = "", pollMs = 45_000, debounceMs = 2_000, watch = true, now = Date.now, onConnect = null }) {
     super();
     this.root = root ? path.resolve(root) : null;
     this.userDataDir = userDataDir;
@@ -79,6 +79,7 @@ class SyncService extends EventEmitter {
     this.debounceMs = debounceMs;
     this.watchEnabled = watch;
     this.now = now;
+    this.onConnect = onConnect;
     this.deviceId = null;
     this.state = { state: "off", message: "", lastSyncAt: null, devices: 0 };
     this.own = {};
@@ -161,6 +162,7 @@ class SyncService extends EventEmitter {
         const file = await readJson(path.join(this.ownDir, `${kind}.json`));
         this.own[kind] = file ? CODECS[kind].decode(file) : null;
       }
+      await this.onConnect?.();
     } catch (error) {
       this.#fail(`Couldn't use the sync folder: ${error.message}`);
       return false;

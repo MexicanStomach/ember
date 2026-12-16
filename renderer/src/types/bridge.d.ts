@@ -188,6 +188,22 @@ export interface NoteTemplateInfo {
   custom?: boolean
 }
 
+export interface SyncSettings {
+  enabled: boolean
+  root: string | null
+  syncRecordings: boolean
+  previousNotesDir: string | null
+}
+
+export interface SyncState extends SyncSettings {
+  state: "ok" | "error" | "off"
+  message: string
+  lastSyncAt: number | null
+  devices: number
+  notesDir: string
+  roots: string[]
+}
+
 export interface SettingsState {
   notesDir: string
   speakerName: string
@@ -220,6 +236,7 @@ export interface SettingsState {
   aiProvider?: "openrouter" | "local"
   noteTemplate?: string
   customTemplates?: Record<string, CustomTemplate>
+  sync?: SyncSettings
   localAiModelId?: string
   aiReady?: boolean
   aiLocal?: boolean
@@ -907,6 +924,11 @@ export interface MeetingRecorderBridge {
   openSettings(section?: string): Promise<void>
   onSettingsSection(handler: (section: string) => void): void
   onSettingsChanged(handler: (state: Partial<SettingsState>) => void): void
+  syncStatus(): Promise<SyncState>
+  detectSyncRoots(): Promise<string[]>
+  chooseSyncRoot(): Promise<string | null>
+  copyExistingNotes(): Promise<{ copied: number; skipped: number }>
+  onSyncStatus(handler: (state: SyncState) => void): () => void
   openNotesFolder(): Promise<void>
   openNote(path: string): Promise<void>
   getSettings(): Promise<SettingsState>

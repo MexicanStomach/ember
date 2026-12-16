@@ -290,6 +290,15 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
   finishOnboarding: () => ipcRenderer.invoke("onboarding:finish"),
   saveSettings: (settings) => ipcRenderer.invoke("settings:save", settings),
   chooseNotesFolder: () => ipcRenderer.invoke("settings:choose-notes-folder"),
+  syncStatus: () => ipcRenderer.invoke("sync:status"),
+  detectSyncRoots: () => ipcRenderer.invoke("sync:detect-roots"),
+  chooseSyncRoot: () => ipcRenderer.invoke("sync:choose-root"),
+  copyExistingNotes: () => ipcRenderer.invoke("sync:copy-existing"),
+  onSyncStatus: (handler) => {
+    const listener = (_event, state) => handler(state);
+    ipcRenderer.on("sync:status-changed", listener);
+    return () => ipcRenderer.removeListener("sync:status-changed", listener);
+  },
   openLoginItems: () => ipcRenderer.invoke("settings:open-login-items"),
   getOpenRouterModels: () => ipcRenderer.invoke("openrouter:list-models"),
   listModels: () => ipcRenderer.invoke("models:list"),
