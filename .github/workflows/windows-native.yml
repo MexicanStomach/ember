@@ -220,6 +220,22 @@ jobs:
           foreach ($d in 'examples','deps','build/examples','build/deps') { New-Item -ItemType Directory -Force -Path "native/parakeet-worker/target/release/$d" | Out-Null }
       - name: Build CPU transcription worker and bundled ONNX runtime
         run: cargo build --release --locked --manifest-path native/parakeet-worker/Cargo.toml
+      - name: Place real ONNX runtime DLLs next to the worker
+        # ort-sys may leave the DLLs as symlinks or in build/; the artifact needs real files beside the exe.
+        shell: pwsh
+        run: |
+          $release = 'native/parakeet-worker/target/release'
+          $roots = @('native/parakeet-worker/target', "$env:LOCALAPPDATA\ort.pyke.io")
+          $dlls = Get-ChildItem -Path $roots -Recurse -File -Include 'DirectML.dll','onnxruntime*.dll' -ErrorAction SilentlyContinue
+          foreach ($name in ($dlls | Select-Object -ExpandProperty Name -Unique)) {
+            $source = $dlls | Where-Object { $_.Name -eq $name -and -not $_.LinkType } | Select-Object -First 1
+            if (-not $source) { $source = Get-Item ($dlls | Where-Object Name -eq $name | Select-Object -First 1).Target }
+            $dest = Join-Path $release $name
+            if (Test-Path $dest) { Remove-Item $dest -Force }
+            Copy-Item $source.FullName $dest
+            Write-Host "$name <- $($source.FullName) ($((Get-Item $dest).Length) bytes)"
+          }
+          if (-not (Test-Path "$release/DirectML.dll")) { throw 'DirectML.dll was not produced by ort-sys' }
       - uses: actions/upload-artifact@v4
         with:
           name: ember-windows-parakeet-x64
