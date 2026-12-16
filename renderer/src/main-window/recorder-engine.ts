@@ -180,8 +180,9 @@ async function openPreferredMicrophone(preferredLabel: string) {
 // speakers reaches it. Falls back to the raw stream if the device can't be opened twice.
 async function openLiveMicrophone(deviceId: string, raw: MediaStream, windows: boolean) {
   if (!windows) return raw
+  let live: MediaStream
   try {
-    return await navigator.mediaDevices.getUserMedia({
+    live = await navigator.mediaDevices.getUserMedia({
       audio: {
         deviceId: { exact: deviceId },
         autoGainControl: false,
@@ -193,6 +194,14 @@ async function openLiveMicrophone(deviceId: string, raw: MediaStream, windows: b
     console.warn("Echo-cancelled microphone unavailable; live transcription uses the raw microphone:", (error as Error).message)
     return raw
   }
+  // Chromium can apply one processing config to every capture of a device. Two configs fighting
+  // over one microphone helps neither, so the already echo-cancelled raw stream serves both.
+  if (echoCancellationOn(raw)) {
+    console.warn("raw mic is echo-cancelled; using single stream")
+    stopStreams(live)
+    return raw
+  }
+  return live
 }
 
 function echoCancellationOn(stream: MediaStream) {
@@ -362,6 +371,9 @@ function watchMicrophone(session: Session) {
 async function microphoneHealthy(session: Session, devices: MediaDeviceInfo[]) {
   const track = session.microphoneStream.getAudioTracks()[0]
   if (!track || track.readyState !== "live") return false
+  // The echo-cancelled copy live transcription hears can end on its own too.
+  const liveTrack = session.liveMicrophoneStream.getAudioTracks()[0]
+  if (!liveTrack || liveTrack.readyState !== "live") return false
   if (reopenDeviceId(devices, session.preferredDeviceId) !== session.microphoneDeviceId) return false
   // "default" moves when Windows switches the default input (a headset connecting, say).
   if (session.microphoneDeviceId === "default") {
@@ -390,20 +402,31 @@ async function reopenMicrophone(session: Session, reason: "ended" | "devicechang
       return
     }
     const raw = await openRawMicrophone(deviceId)
-    const live = await openLiveMicrophone(deviceId, raw, session.windows)
-    if (activeSession !== session) {
+    let live: MediaStream = raw
+    let microphoneSource: MediaStreamAudioSourceNode | null = null
+    let liveMicrophoneSource: MediaStreamAudioSourceNode | null = null
+    try {
+      live = await openLiveMicrophone(deviceId, raw, session.windows)
+      if (activeSession !== session) throw new Error("The recording ended while the microphone reopened.")
+      microphoneSource = session.audioContext.createMediaStreamSource(raw)
+      liveMicrophoneSource = live === raw ? microphoneSource : session.audioContext.createMediaStreamSource(live)
+    } catch (error) {
+      // Nothing half-opened is left running.
+      microphoneSource?.disconnect()
+      liveMicrophoneSource?.disconnect()
       stopStreams(raw, live)
-      return
+      if (activeSession !== session) return
+      throw error
     }
-    const { audioContext } = session
+    // The old microphone is let go completely: its nodes leave the graph and its tracks stop.
     session.microphoneSource.disconnect()
-    session.liveMicrophoneSource.disconnect()
+    if (session.liveMicrophoneSource !== session.microphoneSource) session.liveMicrophoneSource.disconnect()
     stopStreams(session.microphoneStream, session.liveMicrophoneStream)
     session.microphoneStream = raw
     session.liveMicrophoneStream = live
-    session.microphoneSource = audioContext.createMediaStreamSource(raw)
+    session.microphoneSource = microphoneSource
     session.microphoneSource.connect(session.microphoneBus)
-    session.liveMicrophoneSource = live === raw ? session.microphoneSource : audioContext.createMediaStreamSource(live)
+    session.liveMicrophoneSource = liveMicrophoneSource
     session.liveMicrophoneSource.connect(session.liveMicrophoneBus)
     session.microphoneDeviceId = deviceId
     watchMicrophone(session)
