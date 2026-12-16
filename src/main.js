@@ -1751,6 +1751,9 @@ async function createRecorderWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // The recorder lives in this window; on Windows a hidden window's timers would otherwise be
+      // throttled, delaying live transcription segments.
+      ...(process.platform === "win32" ? { backgroundThrottling: false } : {}),
     },
   });
   await recorderWindow.loadFile(path.join(RENDERER_DIR, "index.html"));
