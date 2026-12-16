@@ -1809,7 +1809,8 @@ async function createRecorderWindow() {
   publishZoomAutomationState();
 }
 
-async function refreshRuntimeSettings() {
+// Settings and the installed speech models, without the features built on them.
+async function loadCoreSettings() {
   transcriptionModels = await detectTranscriptionModels(modelCandidates(), {
     isInstalling: (id) => modelManager.isBusy(id),
   });
@@ -1823,6 +1824,10 @@ async function refreshRuntimeSettings() {
   await refreshDictionary();
   const activeModel = activeTranscriptionModel();
   if (activeModel?.type === "whisper") settings.whisperModel = activeModel.path;
+}
+
+async function refreshRuntimeSettings() {
+  await loadCoreSettings();
   await fsp.mkdir(settings.notesDir, { recursive: true, mode: 0o700 });
   rebuildMenu();
   zoomAutoRecording?.settingsChanged();
@@ -4662,6 +4667,13 @@ app.whenReady().then(async () => {
   if (process.platform === "win32") {
     const persisted = settingsStore.runtime();
     if (persisted.dictationEnabled) ensureHotkeyHelper().setHotkey(persisted.dictationHotkey);
+    // Settings come first too, so a press is transcribed as soon as the model is warm instead of
+    // hearing "Ember is still starting" until knowledge indexing is done.
+    await loadCoreSettings();
+    const model = activeTranscriptionModel();
+    if (settings.dictationEnabled && model?.realtime) {
+      transcribers.keepWarm(model).catch((error) => console.error("Could not preload the dictation model:", error.message));
+    }
   }
   modelManager.on("progress", (progress) => {
     sendToPanels("models:progress", progress);
