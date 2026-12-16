@@ -195,6 +195,23 @@ test("hold to talk: pastes into a text field and restores the previous clipboard
   assert.equal(h.controller.state, "idle");
 });
 
+test("two dictations inside the restore window still give back the original clipboard", async () => {
+  const h = harness();
+  await h.controller.deliver("first thought", { editable: true });
+  assert.equal(h.clipboard(), "first thought");
+  h.advance(800);
+  await h.controller.deliver("second thought", { editable: true });
+  assert.equal(h.clipboard(), "second thought");
+  // The first restore is cancelled; the one restore comes 1.5 s after the last paste.
+  h.advance(1400);
+  assert.equal(h.clipboard(), "second thought");
+  h.advance(100);
+  assert.equal(h.clipboard(), "previous clipboard");
+  h.advance(5000);
+  assert.equal(h.calls.filter((call) => call === "restore").length, 1);
+  assert.equal(h.clipboard(), "previous clipboard");
+});
+
 async function dictate(h, { settles = 5 } = {}) {
   h.helper.emit("down");
   await h.settle();
