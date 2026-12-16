@@ -97,12 +97,15 @@ test("splits long audio at quiet moments into pieces the Parakeet worker accepts
   assert.ok(Math.abs(pieces[0].length / rate - 25.25) < 0.3, `first cut at ${pieces[0].length / rate}s`);
 });
 
-function harness({ focus = { editable: true }, mode = "hold", text = "hello world", speech = 0.3, preflight, intercept } = {}) {
+function harness({ focus = { editable: true }, mode = "hold", text = "hello world", speech = 0.3, preflight, intercept, paste, writeFailures = 0 } = {}) {
   const helper = new EventEmitter();
   const calls = [];
   helper.setDictating = (active) => calls.push(`dictating:${active}`);
   helper.focus = async () => focus;
-  helper.paste = async (keys) => calls.push(keys ? `paste:${keys}` : "paste");
+  helper.paste = async (keys) => {
+    calls.push(keys ? `paste:${keys}` : "paste");
+    if (paste) await paste();
+  };
   let clipboard = "previous clipboard";
   const overlay = {
     states: [],
@@ -149,10 +152,16 @@ function harness({ focus = { editable: true }, mode = "hold", text = "hello worl
     clipboard: {
       snapshot: () => ({ text: clipboard }),
       writeText: (value) => {
+        // A clipboard held open by another app ignores the write.
+        if (writeFailures > 0) {
+          writeFailures -= 1;
+          return;
+        }
         clipboard = value;
       },
       readText: () => clipboard,
       restore: (snapshot) => {
+        calls.push("restore");
         clipboard = snapshot.text;
       },
     },
@@ -177,10 +186,60 @@ test("hold to talk: pastes into a text field and restores the previous clipboard
   assert.deepEqual(h.calls, ["dictating:true", "capture:start", "capture:stop", "paste", "dictating:false"]);
   assert.deepEqual(h.overlay.states, ["listening", "transcribing", "pasted:Pasted"]);
   assert.equal(h.clipboard(), "hello world");
-  h.advance(700);
+  // Slow apps read the clipboard well after the paste keystroke, so the restore waits 1.5 s.
+  h.advance(1400);
+  assert.equal(h.clipboard(), "hello world");
+  h.advance(100);
   assert.equal(h.clipboard(), "previous clipboard");
   assert.equal(h.controller.lastText, "hello world");
   assert.equal(h.controller.state, "idle");
+});
+
+async function dictate(h, { settles = 5 } = {}) {
+  h.helper.emit("down");
+  await h.settle();
+  h.advance(1000);
+  h.helper.emit("up");
+  for (let index = 0; index < settles; index += 1) await h.settle();
+}
+
+test("a rejected paste falls back to the clipboard without restoring the old contents", async () => {
+  const h = harness({
+    paste: async () => {
+      throw new Error("Windows blocked input into the foreground app.");
+    },
+  });
+  const errors = [];
+  const results = [];
+  h.controller.on("error", (error) => errors.push(error));
+  h.controller.on("result", (result) => results.push(result));
+  await dictate(h);
+  assert.ok(h.calls.includes("paste"));
+  assert.equal(h.overlay.states.at(-1), "copied:Copied — press Ctrl+V");
+  assert.equal(h.controller.state, "idle");
+  assert.deepEqual(errors, []);
+  assert.equal(results[0].pasted, false);
+  h.advance(5000);
+  assert.ok(!h.calls.includes("restore"));
+  assert.equal(h.clipboard(), "hello world");
+});
+
+test("retries a clipboard write that didn't take, then falls back to copy messaging", async () => {
+  const retried = harness({ writeFailures: 1 });
+  await dictate(retried);
+  retried.advance(50);
+  for (let index = 0; index < 5; index += 1) await retried.settle();
+  assert.ok(retried.calls.includes("paste"));
+  assert.equal(retried.overlay.states.at(-1), "pasted:Pasted");
+
+  const failed = harness({ writeFailures: 2 });
+  await dictate(failed);
+  failed.advance(50);
+  for (let index = 0; index < 5; index += 1) await failed.settle();
+  assert.ok(!failed.calls.includes("paste"), "never paste whatever else is on the clipboard");
+  assert.equal(failed.overlay.states.at(-1), "copied:Copied — press Ctrl+V");
+  failed.advance(5000);
+  assert.ok(!failed.calls.includes("restore"));
 });
 
 test("copies to the clipboard when no text field is focused", async () => {

@@ -6,8 +6,13 @@ const MIN_HOLD_MS = 300;
 const OVERLAY_DELAY_MS = 150;
 const TAIL_MS = 200;
 const MAX_DICTATION_MS = 5 * 60 * 1000;
-const CLIPBOARD_RESTORE_MS = 600;
+// Slow apps (Office, remote desktops) read the clipboard well after the paste keystroke.
+const CLIPBOARD_RESTORE_MS = 1500;
+const CLIPBOARD_RETRY_MS = 50;
 const ELEVATED_COPY_MESSAGE = "Copied — this window is running as administrator, press Ctrl+V";
+const FALLBACK_COPY_MESSAGE = "Copied — press Ctrl+V";
+// The Windows clipboard may hand text back with CRLF line endings.
+const sameText = (a, b) => typeof a === "string" && a.replace(/\r\n/g, "\n") === b.replace(/\r\n/g, "\n");
 
 function rms(samples) {
   let energy = 0;
@@ -231,6 +236,21 @@ class DictationController extends EventEmitter {
     }
   }
 
+  // Another app holding the clipboard open makes a write silently not happen; one retry
+  // usually gets through. Never paste unless the clipboard really holds the text.
+  async #writeClipboard(text) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt) await new Promise((resolve) => this.timers.setTimeout(resolve, CLIPBOARD_RETRY_MS));
+      try {
+        this.clipboard.writeText(text);
+        if (sameText(this.clipboard.readText(), text)) return true;
+      } catch (error) {
+        console.warn("Clipboard write failed:", error.message);
+      }
+    }
+    return false;
+  }
+
   async deliver(text, knownFocus) {
     this.lastText = text;
     const focus = knownFocus === undefined ? await this.helper.focus().catch(() => null) : knownFocus;
@@ -238,13 +258,35 @@ class DictationController extends EventEmitter {
     const delivery = plan.mode;
     this.emit("delivery", { delivery, reason: plan.reason, focus });
     if (delivery !== "copy") {
-      const snapshot = this.clipboard.snapshot();
-      this.clipboard.writeText(text);
-      await this.helper.paste(plan.pasteKeys === "ctrl+v" ? undefined : plan.pasteKeys);
-      if (delivery === "paste" && !this.getSettings().dictationKeepOnClipboard) {
+      let snapshot = null;
+      try {
+        snapshot = this.clipboard.snapshot();
+      } catch (error) {
+        console.warn("Couldn't save the clipboard before pasting:", error.message);
+      }
+      let pasted = false;
+      if (await this.#writeClipboard(text)) {
+        try {
+          await this.helper.paste(plan.pasteKeys === "ctrl+v" ? undefined : plan.pasteKeys);
+          pasted = true;
+        } catch (error) {
+          console.warn("Paste failed, the text stays on the clipboard:", error.message);
+        }
+      }
+      if (!pasted) {
+        // The text stays on the clipboard for the user to paste, so the old contents aren't restored.
+        this.overlay.show("copied", FALLBACK_COPY_MESSAGE);
+        this.emit("result", { text, pasted: false, app: focus?.app || "", secure: Boolean(focus?.secure) });
+        return;
+      }
+      if (delivery === "paste" && snapshot && !this.getSettings().dictationKeepOnClipboard) {
         this.timers.setTimeout(() => {
           // Leave the clipboard alone if something else was copied in the meantime.
-          if (this.clipboard.readText() === text) this.clipboard.restore(snapshot);
+          try {
+            if (sameText(this.clipboard.readText(), text)) this.clipboard.restore(snapshot);
+          } catch (error) {
+            console.warn("Couldn't restore the clipboard:", error.message);
+          }
         }, CLIPBOARD_RESTORE_MS);
       }
       this.overlay.show("pasted", delivery === "paste" ? "Pasted" : "Pasted · also on clipboard");
