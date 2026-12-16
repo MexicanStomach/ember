@@ -27,6 +27,12 @@ describe("sync status line", () => {
       text: "Sync folder not found. Is Google Drive running?",
     })
   })
+  test("adds the notes copied in after Google Drive was offline", () => {
+    const notice = "Copied 2 notes recorded while Google Drive was offline"
+    expect(syncStatusLine({ ...base, notice }, 13_000)).toEqual({ tone: "ok", text: `Synced 12 s ago · 2 devices · ${notice}` })
+    expect(syncStatusLine({ ...base, lastSyncAt: null, notice }, 0)).toEqual({ tone: "ok", text: notice })
+    expect(syncStatusLine({ ...base, notice: "" }, 13_000)?.text).toBe("Synced 12 s ago · 2 devices")
+  })
   test("is empty when sync is off", () => {
     expect(syncStatusLine({ ...base, enabled: false }, 0)).toBeNull()
     expect(syncStatusLine(null, 0)).toBeNull()

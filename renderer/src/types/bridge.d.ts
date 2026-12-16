@@ -204,6 +204,8 @@ export interface SyncState extends SyncSettings {
   devices: number
   notesDir: string
   roots: string[]
+  /** e.g. "Copied 2 notes recorded while Google Drive was offline" */
+  notice?: string
 }
 
 export interface SettingsState {
