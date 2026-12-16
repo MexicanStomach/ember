@@ -14,21 +14,25 @@ const PRESETS = [
     label: "Chat apps",
     style: "casual",
     apps: ["Slack", "Messages", "Discord", "WhatsApp", "Telegram", "Signal", "Microsoft Teams", "Messenger"],
-    bundleIds: ["com.tinyspeck.slackmacgap", "com.apple.MobileSMS", "com.hnc.Discord", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.whispersystems.signal-desktop", "com.microsoft.teams2"],
+    bundleIds: ["com.tinyspeck.slackmacgap", "com.apple.MobileSMS", "com.hnc.Discord", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.whispersystems.signal-desktop", "com.microsoft.teams2",
+      // Windows process names.
+      "slack", "discord", "whatsapp", "telegram", "signal", "ms-teams", "teams"],
   },
   {
     id: "email",
     label: "Email",
     style: "formal",
     apps: ["Mail", "Microsoft Outlook", "Outlook", "Superhuman", "Spark", "Mimestream", "Airmail"],
-    bundleIds: ["com.apple.mail", "com.microsoft.Outlook", "com.superhuman.electron", "com.readdle.SparkDesktop", "com.mimestream.Mimestream"],
+    bundleIds: ["com.apple.mail", "com.microsoft.Outlook", "com.superhuman.electron", "com.readdle.SparkDesktop", "com.mimestream.Mimestream",
+      "outlook", "olk", "thunderbird"],
   },
   {
     id: "code",
     label: "Code and terminals",
     style: "plain",
     apps: ["Visual Studio Code", "Code", "Cursor", "Xcode", "Zed", "Terminal", "iTerm2", "iTerm", "Warp", "Ghostty", "Nova", "Sublime Text"],
-    bundleIds: ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.apple.dt.Xcode", "dev.zed.Zed", "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty"],
+    bundleIds: ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.apple.dt.Xcode", "dev.zed.Zed", "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
+      "code", "cursor", "zed", "devenv", "sublime_text", "windowsterminal", "wezterm-gui", "alacritty", "conhost", "cmd", "powershell", "pwsh", "mintty", "putty"],
   },
 ];
 

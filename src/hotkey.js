@@ -18,6 +18,11 @@ const ALWAYS_PASTE_BUNDLE_IDS = new Set([
   "com.github.wez.wezterm",
 ]);
 
+// Windows reports the lowercased process name as the bundle id. Terminals don't expose an
+// editable UI Automation element, so they always get a paste; mintty and PuTTY paste on Shift+Insert.
+const WINDOWS_TERMINALS = ["windowsterminal", "wezterm-gui", "alacritty", "conhost", "cmd", "powershell", "pwsh", "mintty", "putty", "kitty"];
+const SHIFT_INSERT_TERMINALS = new Set(["mintty", "putty"]);
+
 const MODIFIER_ORDER = [
   "fn",
   "leftControl",
@@ -290,8 +295,9 @@ class HotkeyHelper extends EventEmitter {
     return this.#request({ cmd: "focus" });
   }
 
-  paste() {
-    return this.#request({ cmd: "paste" });
+  // keys: "ctrl+v" (the default) or "shift+insert" (Windows terminals such as mintty and PuTTY).
+  paste(keys) {
+    return this.#request(keys && keys !== "ctrl+v" ? { cmd: "paste", keys } : { cmd: "paste" });
   }
 
   copy() {
@@ -299,23 +305,31 @@ class HotkeyHelper extends EventEmitter {
   }
 }
 
-// "paste": a text field is focused. "paste-and-copy": probably a text field, but the app's
+// mode "paste": a text field is focused. "paste-and-copy": probably a text field, but the app's
 // accessibility info can't be trusted (Chromium, Electron), so the text also stays on the
-// clipboard in case nothing received it. "copy": no text field.
+// clipboard in case nothing received it. "copy": no text field, with the reason why.
+// pasteKeys is set for Windows terminals, whose paste shortcut differs between apps.
 function deliveryFor(focus) {
-  if (!focus || focus.secure) return "copy";
-  if (focus.editable || ALWAYS_PASTE_BUNDLE_IDS.has(focus.bundleId)) return "paste";
-  if (focus.chromium) return "paste-and-copy";
-  return "copy";
+  if (!focus) return { mode: "copy", reason: "unknown" };
+  // Windows blocks keystrokes from Ember into a window running as administrator, silently.
+  if (focus.elevated) return { mode: "copy", reason: "elevated" };
+  if (focus.secure) return { mode: "copy", reason: "secure" };
+  if (WINDOWS_TERMINALS.includes(focus.bundleId)) {
+    return { mode: "paste", pasteKeys: SHIFT_INSERT_TERMINALS.has(focus.bundleId) ? "shift+insert" : "ctrl+v" };
+  }
+  if (focus.editable || ALWAYS_PASTE_BUNDLE_IDS.has(focus.bundleId)) return { mode: "paste" };
+  if (focus.chromium) return { mode: "paste-and-copy" };
+  return { mode: "copy", reason: "no-field" };
 }
 
 function canPasteInto(focus) {
-  return deliveryFor(focus) !== "copy";
+  return deliveryFor(focus).mode !== "copy";
 }
 
 module.exports = {
   DEFAULT_HOTKEY,
   HotkeyHelper,
+  WINDOWS_TERMINALS,
   canPasteInto,
   deliveryFor,
   hotkeyHelperPath,

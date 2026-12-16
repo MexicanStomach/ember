@@ -31,6 +31,12 @@ internal static class Program
     // Ember's own SendInput carries this tag ("EMBR") so the hook skips only its own keystrokes,
     // and remaps injected by PowerToys or AutoHotkey still reach the shortcut matcher.
     const nuint EmberInputTag = 0x454D4252;
+    [DllImport("user32.dll")] static extern nint GetAncestor(nint hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint hwnd, StringBuilder name, int max);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern nint OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(nint handle);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(nint process, uint access, out nint token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(nint token, int infoClass, out int value, int length, out int returned);
 
     delegate bool EnumWindowsProc(nint hwnd, nint parameter);
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
@@ -270,22 +276,61 @@ internal static class Program
         var result=await inspection;
         return GetForegroundWindow()==foreground?result:ForegroundInfo(GetForegroundWindow());
     }
+    // Mirrors WINDOWS_TERMINALS in src/hotkey.js. Terminals draw their own text, so UI Automation
+    // can't find a focused field; they still get a paste.
+    static readonly string[] Terminals = ["windowsterminal", "wezterm-gui", "alacritty", "conhost", "cmd", "powershell", "pwsh", "mintty", "putty", "kitty"];
+    // TokenElevation of a process, false when it can't be read.
+    static bool IsElevated(uint pid)
+    {
+        nint process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (process == 0) return false;
+        try {
+            if (!OpenProcessToken(process, 0x0008, out var token)) return false; // TOKEN_QUERY
+            try { return GetTokenInformation(token, 20, out int elevation, sizeof(int), out _) && elevation != 0; } // TokenElevation
+            finally { CloseHandle(token); }
+        } finally { CloseHandle(process); }
+    }
+    static readonly bool SelfElevated = IsElevated((uint)Environment.ProcessId);
     static Dictionary<string, object?> ForegroundInfo(nint foreground)
     {
-        var info=new Dictionary<string,object?>{["event"]="focus",["editable"]=false,["secure"]=true,["accessibility"]=true,["focusFound"]=false,["chromium"]=false};
+        var info=new Dictionary<string,object?>{["event"]="focus",["editable"]=false,["secure"]=true,["accessibility"]=true,["focusFound"]=false,["chromium"]=false,["elevated"]=false};
         GetWindowThreadProcessId(foreground,out var pid);info["pid"]=pid;
+        var className=new StringBuilder(256);GetClassNameW(foreground,className,className.Capacity);
+        info["windowClass"]=className.ToString();info["topLevelHwnd"]=GetAncestor(foreground,2).ToInt64(); // GA_ROOT
+        // Windows silently drops Ember's keystrokes into a window running with higher privileges.
+        try{info["elevated"]=pid!=0 && !SelfElevated && IsElevated(pid);}catch(Exception e){Console.Error.WriteLine($"Elevation check: {e.Message}");}
+        bool chromiumWindow=className.ToString().StartsWith("Chrome_WidgetWin_",StringComparison.Ordinal);
+        info["chromium"]=chromiumWindow;
         try{
             using var process=Process.GetProcessById((int)pid);info["app"]=process.ProcessName;info["bundleId"]=process.ProcessName.ToLowerInvariant();
-            info["chromium"]=new[]{"chrome","msedge","brave","electron","code","discord"}.Contains(process.ProcessName.ToLowerInvariant());
+            info["chromium"]=chromiumWindow || new[]{"chrome","msedge","brave","electron","code","discord"}.Contains(process.ProcessName.ToLowerInvariant());
         }catch(Exception e){Console.Error.WriteLine($"Foreground inspection: {e.Message}");}
         return info;
+    }
+    // The focused element belongs to the foreground window when its nearest window handle has the
+    // same top-level window. Process ids differ for WebView2, ApplicationFrameHost and consoles.
+    static bool BelongsTo(AutomationElement element, uint pid, nint foreground)
+    {
+        if (element.Current.ProcessId == pid) return true;
+        var root = GetAncestor(foreground, 2);
+        var walker = TreeWalker.RawViewWalker;
+        AutomationElement? current = element;
+        for (int depth = 0; current != null && depth < 64; depth++) {
+            int handle = current.Current.NativeWindowHandle;
+            if (handle != 0) return root != 0 && GetAncestor(handle, 2) == root;
+            current = walker.GetParent(current);
+        }
+        return false;
     }
     static Dictionary<string, object?> InspectFocus(nint foreground)
     {
         var info=ForegroundInfo(foreground);GetWindowThreadProcessId(foreground,out var pid);
         try {
             var element = AutomationElement.FocusedElement;
-            if (element == null || element.Current.ProcessId != pid) return info;
+            if (element == null || !BelongsTo(element, pid, foreground)) {
+                if (info.GetValueOrDefault("bundleId") is string bundle && Terminals.Contains(bundle)) info["secure"] = false;
+                return info;
+            }
             var current = element.Current;
             info["focusFound"] = true; info["secure"] = current.IsPassword; info["role"] = current.ControlType.ProgrammaticName;
             if (current.IsPassword) return info;
@@ -385,8 +430,22 @@ internal static class Program
                 case "watchPointer": watchingPointer = command.GetProperty("active").GetBoolean(); break;
                 case "browserUrl": Emit(new { id, url = await BrowserUrl(command.GetProperty("process").GetString()) }); return;
                 case "focus": var focus = await Focus(); focus["id"] = id; Emit(focus); return;
-                case "paste": if ((bool)(await Focus())["secure"]!) throw new InvalidOperationException("Cannot paste into an unknown or password field"); PressControl(86); break;
-                case "copy": if ((bool)(await Focus())["secure"]!) throw new InvalidOperationException("Cannot copy from an unknown or password field"); PressControl(67); break;
+                case "paste": {
+                    var target = await Focus();
+                    if ((bool)target["elevated"]!) throw new InvalidOperationException("This window is running as administrator, so Windows blocks pasting into it");
+                    if ((bool)target["secure"]!) throw new InvalidOperationException("Cannot paste into an unknown or password field");
+                    string keys = command.TryGetProperty("keys", out var keysValue) && keysValue.ValueKind == JsonValueKind.String ? keysValue.GetString()! : "ctrl+v";
+                    if (keys == "shift+insert") PressKeys(16, 45);
+                    else if (keys == "ctrl+v") PressControl(86);
+                    else throw new InvalidOperationException($"Unsupported paste keys: {keys}");
+                    break;
+                }
+                case "copy": {
+                    var target = await Focus();
+                    if ((bool)target["elevated"]!) throw new InvalidOperationException("This window is running as administrator, so Windows blocks copying from it");
+                    if ((bool)target["secure"]!) throw new InvalidOperationException("Cannot copy from an unknown or password field");
+                    PressControl(67); break;
+                }
                 case "activate": using (var process = Process.GetProcessById(command.GetProperty("pid").GetInt32())) {
                     if (!SetForegroundWindow(process.MainWindowHandle)) throw new InvalidOperationException("Windows refused foreground activation");
                 } break;

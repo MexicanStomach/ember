@@ -7,6 +7,7 @@ const OVERLAY_DELAY_MS = 150;
 const TAIL_MS = 200;
 const MAX_DICTATION_MS = 5 * 60 * 1000;
 const CLIPBOARD_RESTORE_MS = 600;
+const ELEVATED_COPY_MESSAGE = "Copied — this window is running as administrator, press Ctrl+V";
 
 function rms(samples) {
   let energy = 0;
@@ -233,12 +234,13 @@ class DictationController extends EventEmitter {
   async deliver(text, knownFocus) {
     this.lastText = text;
     const focus = knownFocus === undefined ? await this.helper.focus().catch(() => null) : knownFocus;
-    const delivery = deliveryFor(focus);
-    this.emit("delivery", { delivery, focus });
+    const plan = deliveryFor(focus);
+    const delivery = plan.mode;
+    this.emit("delivery", { delivery, reason: plan.reason, focus });
     if (delivery !== "copy") {
       const snapshot = this.clipboard.snapshot();
       this.clipboard.writeText(text);
-      await this.helper.paste();
+      await this.helper.paste(plan.pasteKeys === "ctrl+v" ? undefined : plan.pasteKeys);
       if (delivery === "paste" && !this.getSettings().dictationKeepOnClipboard) {
         this.timers.setTimeout(() => {
           // Leave the clipboard alone if something else was copied in the meantime.
@@ -249,7 +251,7 @@ class DictationController extends EventEmitter {
       this.emit("result", { text, pasted: true, app: focus?.app || "", secure: Boolean(focus?.secure) });
     } else {
       this.clipboard.writeText(text);
-      this.overlay.show("copied", "Copied to clipboard");
+      this.overlay.show("copied", plan.reason === "elevated" ? ELEVATED_COPY_MESSAGE : "Copied to clipboard");
       this.emit("result", { text, pasted: false, app: focus?.app || "", secure: Boolean(focus?.secure) });
     }
   }

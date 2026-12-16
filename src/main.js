@@ -1564,9 +1564,9 @@ function ensureHotkeyHelper() {
     if (!secure) remember({ text, app, kind: "dictation" });
     void usageStats?.recordDictation(text).then(() => recorderWindow?.webContents.send("dashboard:changed"));
   });
-  dictation.on("delivery", ({ delivery, focus }) =>
+  dictation.on("delivery", ({ delivery, reason, focus }) =>
     console.log(
-      `Dictation ${delivery} → ${focus?.app || "unknown app"} (${focus?.bundleId || "?"}) role=${focus?.role || "none"} editable=${focus?.editable} chromium=${focus?.chromium} focusFound=${focus?.focusFound}`,
+      `Dictation ${delivery}${reason ? ` (${reason})` : ""} → ${focus?.app || "unknown app"} (${focus?.bundleId || "?"}) role=${focus?.role || "none"} editable=${focus?.editable} chromium=${focus?.chromium} focusFound=${focus?.focusFound}`,
     ),
   );
   dictation.on("error", (error) => console.error("Dictation failed:", error.message));

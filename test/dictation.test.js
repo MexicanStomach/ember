@@ -31,10 +31,57 @@ test("pastes only into editable, non-password fields or known terminals", () => 
 });
 
 test("pastes into Chromium and Electron apps but keeps a clipboard copy, since their focus info is unreliable", () => {
-  assert.equal(deliveryFor({ editable: true, chromium: true }), "paste");
-  assert.equal(deliveryFor({ editable: false, chromium: true, focusFound: false, bundleId: "net.imput.helium" }), "paste-and-copy");
-  assert.equal(deliveryFor({ editable: false, chromium: true, secure: true }), "copy");
-  assert.equal(deliveryFor({ editable: false, chromium: false, focusFound: true, role: "AXOutline" }), "copy");
+  assert.equal(deliveryFor({ editable: true, chromium: true }).mode, "paste");
+  assert.equal(deliveryFor({ editable: false, chromium: true, focusFound: false, bundleId: "net.imput.helium" }).mode, "paste-and-copy");
+  assert.equal(deliveryFor({ editable: false, chromium: true, secure: true }).mode, "copy");
+  assert.equal(deliveryFor({ editable: false, chromium: false, focusFound: true, role: "AXOutline" }).mode, "copy");
+});
+
+test("Windows: copies instead of pasting into an elevated window, which blocks Ember's keystrokes", () => {
+  assert.deepEqual(deliveryFor({ elevated: true, editable: true, secure: false, bundleId: "notepad" }), { mode: "copy", reason: "elevated" });
+  assert.deepEqual(deliveryFor({ elevated: true, editable: false, secure: true, bundleId: "windowsterminal" }), { mode: "copy", reason: "elevated" });
+  assert.equal(canPasteInto({ elevated: true, editable: true }), false);
+  assert.equal(deliveryFor({ elevated: false, editable: true, secure: false }).mode, "paste");
+});
+
+test("Windows: pastes into terminals, with Shift+Insert for mintty and PuTTY", () => {
+  assert.equal(deliveryFor({ bundleId: "windowsterminal", editable: true }).mode, "paste");
+  for (const bundleId of ["windowsterminal", "wezterm-gui", "alacritty", "conhost", "cmd", "powershell", "pwsh", "kitty"]) {
+    assert.deepEqual(deliveryFor({ bundleId, editable: false, secure: false }), { mode: "paste", pasteKeys: "ctrl+v" }, bundleId);
+  }
+  assert.deepEqual(deliveryFor({ bundleId: "mintty", editable: false, secure: false }), { mode: "paste", pasteKeys: "shift+insert" });
+  assert.equal(deliveryFor({ bundleId: "putty", editable: false, secure: false }).pasteKeys, "shift+insert");
+  assert.equal(deliveryFor({ bundleId: "putty", secure: true }).mode, "copy");
+});
+
+test("elevated target: the overlay says why the text was only copied", async () => {
+  const h = harness({ focus: { elevated: true, editable: true, secure: false, app: "Notepad", bundleId: "notepad" } });
+  h.helper.emit("down");
+  await h.settle();
+  h.advance(1000);
+  h.helper.emit("up");
+  for (let index = 0; index < 5; index += 1) await h.settle();
+  assert.ok(!h.calls.includes("paste"));
+  assert.equal(h.clipboard(), "hello world");
+  assert.equal(h.overlay.states.at(-1), "copied:Copied — this window is running as administrator, press Ctrl+V");
+});
+
+test("terminal paste sends the terminal's paste keys to the helper", async () => {
+  const h = harness({ focus: { editable: false, secure: false, app: "mintty", bundleId: "mintty" } });
+  h.helper.emit("down");
+  await h.settle();
+  h.advance(1000);
+  h.helper.emit("up");
+  for (let index = 0; index < 5; index += 1) await h.settle();
+  assert.ok(h.calls.includes("paste:shift+insert"));
+});
+
+test("Windows process names pick the same dictation style as their Mac apps", () => {
+  const { styleFor } = require("../src/dictation-style");
+  assert.equal(styleFor({ app: "ms-teams", bundleId: "ms-teams" }).name, "casual");
+  assert.equal(styleFor({ app: "olk", bundleId: "olk" }).name, "formal");
+  assert.equal(styleFor({ app: "WindowsTerminal", bundleId: "windowsterminal" }).name, "plain");
+  assert.equal(styleFor({ app: "pwsh", bundleId: "pwsh" }).name, "plain");
 });
 
 test("splits long audio at quiet moments into pieces the Parakeet worker accepts", () => {
@@ -55,7 +102,7 @@ function harness({ focus = { editable: true }, mode = "hold", text = "hello worl
   const calls = [];
   helper.setDictating = (active) => calls.push(`dictating:${active}`);
   helper.focus = async () => focus;
-  helper.paste = async () => calls.push("paste");
+  helper.paste = async (keys) => calls.push(keys ? `paste:${keys}` : "paste");
   let clipboard = "previous clipboard";
   const overlay = {
     states: [],
