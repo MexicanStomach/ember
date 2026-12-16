@@ -1,3 +1,4 @@
+using System.IO;
 using System.Collections.Concurrent;
 
 // JSON lines leave the helper through one writer thread, so the keyboard hook callback never
