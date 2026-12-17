@@ -97,6 +97,8 @@ internal static class ProcessLoopback
 
     sealed class CompletionHandler : IActivateAudioInterfaceCompletionHandler, IAgileObject
     {
+        readonly object gate = new();
+        bool abandoned;
         public readonly ManualResetEventSlim Done = new(false);
         public int Result = unchecked((int)0x80004005);
         public object? Client;
@@ -104,10 +106,24 @@ internal static class ProcessLoopback
         {
             try {
                 operation.GetActivateResult(out var hr, out var client);
-                Result = hr;
-                Client = client;
+                lock (gate) {
+                    // The caller gave up waiting: release the late client instead of leaking it.
+                    if (abandoned) { if (client is not null) Marshal.ReleaseComObject(client); return; }
+                    Result = hr;
+                    Client = client;
+                }
             } catch (Exception error) { Result = error.HResult; }
             finally { Done.Set(); }
+        }
+        // Called after a timed-out wait. Returns a client that arrived in the meantime (to release).
+        public object? Abandon()
+        {
+            lock (gate) {
+                abandoned = true;
+                var client = Client;
+                Client = null;
+                return client;
+            }
         }
     }
 
@@ -119,6 +135,13 @@ internal static class ProcessLoopback
         public float[] Buffer = new float[48000];
         public int Count;
         public long LastDataAt = long.MinValue / 2;
+        // Started and Cancelled are decided once, under Gate: whichever comes first wins, so a capture
+        // that the main thread gave up on (activation timed out) exits as soon as it notices.
+        bool started, cancelled;
+        public bool Cancelled { get { lock (Gate) return cancelled; } }
+        public bool Started { get { lock (Gate) return started; } }
+        public bool MarkStarted() { lock (Gate) { if (cancelled) return false; started = true; return true; } }
+        public bool Cancel() { lock (Gate) { if (started) return false; cancelled = true; return true; } }
         public void Append(ReadOnlySpan<float> samples, int cap, long now)
         {
             lock (Gate) {
@@ -180,16 +203,18 @@ internal static class ProcessLoopback
         foreach (var pid in pids) {
             var source = new Source(pid);
             var ready = new ManualResetEventSlim(false);
-            var ok = false;
             var thread = new Thread(() => {
-                try { Capture(source, rate, cap, clock, stop, () => { ok = true; ready.Set(); }); }
-                catch (Exception error) { Status(new { type = "error", pid, message = error.Message, hr = Hex(error.HResult) }); }
+                try { Capture(source, rate, cap, clock, stop, () => { if (!source.MarkStarted()) return false; ready.Set(); return true; }); }
+                catch (Exception error) { if (!source.Cancelled) Status(new { type = "error", pid, message = error.Message, hr = Hex(error.HResult) }); }
                 finally { ready.Set(); }
             }) { IsBackground = true, Name = $"Ember loopback {pid}" };
             thread.SetApartmentState(ApartmentState.MTA);
             thread.Start();
-            if (!ready.Wait(6000)) Status(new { type = "error", pid, message = "Activation timed out." });
-            if (ok) { sources.Add(source); started.Add(pid); threads.Add(thread); }
+            // Timed out: cancel the source so a late activation stops its client, releases its COM
+            // objects and exits instead of capturing into a buffer nobody reads. If it started just
+            // as the wait ended, Cancel() loses the race and the source is used after all.
+            if (!ready.Wait(6000) && source.Cancel()) Status(new { type = "error", pid, message = "Activation timed out." });
+            else if (source.Started) { sources.Add(source); started.Add(pid); threads.Add(thread); }
         }
         if (sources.Count == 0) {
             Status(new { type = "failed", reason = "activation", message = "Process loopback could not start for any target process." });
@@ -255,7 +280,10 @@ internal static class ProcessLoopback
             Marshal.StructureToPtr(new BlobPropVariant { vt = VT_BLOB, cbSize = (uint)Marshal.SizeOf<ActivationParams>(), pBlobData = paramsPtr }, variantPtr, false);
             var handler = new CompletionHandler();
             ActivateAudioInterfaceAsync(ProcessLoopbackDevice, IID_IAudioClient, variantPtr, handler, out var operation);
-            if (!handler.Done.Wait(5000)) throw new TimeoutException("Process loopback activation timed out.");
+            if (!handler.Done.Wait(5000)) {
+                if (handler.Abandon() is { } late) Marshal.ReleaseComObject(late);
+                throw new TimeoutException("Process loopback activation timed out.");
+            }
             GC.KeepAlive(operation);
             Check(handler.Result, "Process loopback activation");
             return handler.Client ?? throw new COMException("Process loopback activation returned no client.");
@@ -281,29 +309,39 @@ internal static class ProcessLoopback
         } finally { Marshal.FreeHGlobal(formatPtr); }
     }
 
-    static unsafe void Capture(Source source, int rate, int cap, Stopwatch clock, ManualResetEventSlim stop, Action started)
+    static unsafe void Capture(Source source, int rate, int cap, Stopwatch clock, ManualResetEventSlim stop, Func<bool> started)
     {
-        var activated = Activate(source.Pid);
-        var client = (IAudioClient)activated;
-        var useFloat = true;
-        var hr = Initialize(client, rate, true);
-        if (hr < 0) {
-            // A client can only be initialized once: activate again for the 16-bit attempt.
-            Marshal.ReleaseComObject(activated);
-            activated = Activate(source.Pid);
-            client = (IAudioClient)activated;
-            useFloat = false;
-            Check(Initialize(client, rate, false), "IAudioClient.Initialize");
-        }
-        using var ready = new AutoResetEvent(false);
-        Check(client.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle()), "IAudioClient.SetEventHandle");
-        var iid = IID_IAudioCaptureClient;
-        Check(client.GetService(ref iid, out var service), "IAudioClient.GetService");
-        var capture = (IAudioCaptureClient)service!;
-        Check(client.Start(), "IAudioClient.Start");
-        started();
-        var mono = new float[rate];
+        object? activated = null;
+        IAudioCaptureClient? capture = null;
+        IAudioClient? client = null;
+        var running = false;
         try {
+            activated = Activate(source.Pid);
+            if (source.Cancelled) return;
+            client = (IAudioClient)activated;
+            var useFloat = true;
+            var hr = Initialize(client, rate, true);
+            if (hr < 0) {
+                // A client can only be initialized once: activate again for the 16-bit attempt.
+                Marshal.ReleaseComObject(activated);
+                activated = null;
+                client = null;
+                activated = Activate(source.Pid);
+                if (source.Cancelled) return;
+                client = (IAudioClient)activated;
+                useFloat = false;
+                Check(Initialize(client, rate, false), "IAudioClient.Initialize");
+            }
+            using var ready = new AutoResetEvent(false);
+            Check(client.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle()), "IAudioClient.SetEventHandle");
+            var iid = IID_IAudioCaptureClient;
+            Check(client.GetService(ref iid, out var service), "IAudioClient.GetService");
+            capture = (IAudioCaptureClient)service!;
+            if (source.Cancelled) return;
+            Check(client.Start(), "IAudioClient.Start");
+            running = true;
+            if (!started()) return; // the main thread gave up on this source while it was starting
+            var mono = new float[rate];
             while (!stop.IsSet) {
                 ready.WaitOne(100);
                 for (;;) {
@@ -324,9 +362,9 @@ internal static class ProcessLoopback
                 }
             }
         } finally {
-            client.Stop();
-            Marshal.ReleaseComObject(capture);
-            Marshal.ReleaseComObject(activated);
+            if (running) client?.Stop();
+            if (capture is not null) Marshal.ReleaseComObject(capture);
+            if (activated is not null) Marshal.ReleaseComObject(activated);
         }
     }
 }
