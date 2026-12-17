@@ -49,23 +49,16 @@ jobs:
       - name: Unit tests
         run: node --test "test/**/*.test.js"
         continue-on-error: true
-      - name: Package ad-hoc signed DMG
+      - name: Package app bundle (unsigned)
         run: |
           node scripts/personal-mac-config.js > dist-personal-mac.json
           npx --no-install electron-builder --mac --arm64 --publish never --config dist-personal-mac.json
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - name: Build DMG (hdiutil can report a busy device on hosted runners, so retry)
-        continue-on-error: true
+      - name: Ad-hoc sign the app bundle
         run: |
           app=$(ls -d dist/mac-arm64/*.app | head -1)
-          version=$(node -p 'require("./package.json").version')
-          for attempt in 1 2 3 4; do
-            rm -f "dist/Ember-$version-arm64.dmg"
-            hdiutil create -volname "Ember $version" -srcfolder "$app" -ov -format UDZO "dist/Ember-$version-arm64.dmg" && break
-            sleep 10
-          done
-          test -f "dist/Ember-$version-arm64.dmg"
+          codesign --force --deep --sign - --timestamp=none "$app"
       - name: Verify app signature and bundle
         run: |
           app=$(ls -d dist/mac-arm64/*.app | head -1)
@@ -74,6 +67,23 @@ jobs:
           test -x "$app/Contents/Resources/bin/meeting-notes-parakeet-worker"
           test -x "$app/Contents/Resources/bin/meeting-notes-hotkey"
           for bin in "$app/Contents/MacOS/Ember" "$app/Contents/Resources/bin/"*; do file "$bin" | grep -q arm64 || { echo "not arm64: $bin"; exit 1; }; done
+      - name: Zip the app
+        run: |
+          app=$(ls -d dist/mac-arm64/*.app | head -1)
+          version=$(node -p 'require("./package.json").version')
+          ditto -c -k --keepParent "$app" "dist/Ember-$version-arm64-mac.zip"
+      - name: Build DMG (hdiutil can report a busy device on hosted runners, so retry)
+        continue-on-error: true
+        run: |
+          app=$(ls -d dist/mac-arm64/*.app | head -1)
+          version=$(node -p 'require("./package.json").version')
+          stage=$(mktemp -d); cp -R "$app" "$stage/"; ln -s /Applications "$stage/Applications"
+          for attempt in 1 2 3 4; do
+            rm -f "dist/Ember-$version-arm64.dmg"
+            hdiutil create -volname "Ember $version" -srcfolder "$stage" -ov -format UDZO "dist/Ember-$version-arm64.dmg" && break
+            sleep 10
+          done
+          test -f "dist/Ember-$version-arm64.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: ember-mac-personal-arm64
