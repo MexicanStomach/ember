@@ -112,6 +112,49 @@ Still to check on real calls:
 - [ ] Mac meeting from the Mac build: track files are created and the transcript is labelled.
 - [ ] Recordings page on the second machine: "From other devices" lists the first machine's synced recordings. Play works, and Add to this device copies the recording.
 
+## Round 5 (2026-12-17): dictation that writes like Wispr Flow
+
+The Light cleanup's rules were measured against a year of real dictations, comparing each raw
+transcript with Wispr Flow's polished version, and a rule was kept only where it matched most of
+the time. The dictations stay on the PC; they're not in this repo.
+
+What the rules do:
+
+- Remove fillers and verbal habits: um and uh, "you know" and "I mean" between commas, and "So" or "Like" opening a sentence.
+- Collapse repeated words.
+- Write "gonna" as "going to".
+- Write numbers from 4 up as digits, money as $1,500, percentages as 95% and times as 8:15 am.
+- Add a comma after "Also", "Okay" and similar openers, and before "but".
+- Join a short sentence to the "But …" sentence after it.
+- Fix Parakeet's `<unk>` (Q&A).
+
+On 298 of those recordings run through Ember's Parakeet, the difference from Wispr Flow's final text:
+
+| Cleanup | Words and punctuation that differ |
+| --- | --- |
+| None | 23.9% |
+| Light, before this round | 21.0% |
+| Light, now | 18.5% |
+| AI with the on-device Gemma 4 E2B (60 samples) | 16.3% |
+
+What's left is mostly commas and grammar, which only the AI mode can fix. The on-device model takes
+about 1.3 s for a short dictation and 4 to 6 s for a long one, so its timeout now grows with length,
+from 4 s up to 12 s.
+
+To measure the rules yourself:
+`node scripts/eval-dictation-cleanup.js pairs.jsonl` (one JSON object per line with `asrText` and
+`formattedText`). It prints how much each rule helps and hurts.
+
+Settings → Dictionary → Import from Wispr Flow copies Wispr Flow's dictionary, its snippets and the
+names it kept capitalising (GitHub, MacBook). It reads Wispr Flow's database on the same computer, on
+Windows or the Mac.
+
+Still to check on the real PC:
+
+- [ ] Settings → Dictionary → Import from Wispr Flow adds your words and snippets. Pressing it again says you already have everything.
+- [ ] Settings → Dictation → Clean up set to AI: a long dictation still pastes, in a few seconds, with commas.
+- [ ] A dictation in VS Code or a terminal keeps its lowercase, and its numbers stay as spoken.
+
 ## Known limits
 
 - **Typing into elevated (admin) windows.** Ember copies the text and asks you to press Ctrl+V. Windows blocks synthetic input from a normal app into elevated windows (UIPI), and the only workarounds are:

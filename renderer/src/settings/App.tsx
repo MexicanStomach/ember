@@ -525,9 +525,9 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
             {settings.dictationCleanup === "off"
               ? "Pastes exactly what was heard."
               : settings.dictationCleanup !== "ai"
-                ? "Removes um, uh and stutters and fixes capitals, on this Mac."
+                ? `Removes um, uh, stutters and an opening "so", writes numbers as digits and fixes capitals and common commas, on ${window.meetingRecorder.platform === "win32" ? "this PC" : "this Mac"}.`
                 : settings.aiReady && settings.aiLocal
-                  ? "Also applies your corrections and fixes punctuation with the on-device model, on this Mac. It's simpler than a cloud model; falls back to Light if it takes longer than 4 seconds."
+                  ? `Also applies your corrections, adds commas and splits run-on sentences with the on-device model, on ${window.meetingRecorder.platform === "win32" ? "this PC" : "this Mac"}. Long dictations take a few seconds; it falls back to Light after 4 to 12 seconds, depending on length.`
                   : settings.aiReady
                     ? `Also applies your corrections (“Tuesday, no wait, Wednesday”) and fixes punctuation with ${settings.openRouterModel}. The text of each dictation is sent to OpenRouter, never the audio. Falls back to Light if it takes longer than 4 seconds.`
                     : "Needs an OpenRouter key or an on-device model in AI notes. Until then, dictation uses Light."}
@@ -1959,6 +1959,7 @@ function DictionarySection({ settings, save }: { settings: SettingsState; save: 
         ) : null}
         <FieldSeparator />
         <SnippetsField settings={settings} save={save} />
+        <WisprImportField settings={settings} save={save} />
         <FieldSeparator />
         <Field>
           <FieldTitle>Added for you</FieldTitle>
@@ -1968,6 +1969,82 @@ function DictionarySection({ settings, save }: { settings: SettingsState; save: 
           </FieldDescription>
         </Field>
       </FieldGroup>
+    </>
+  )
+}
+
+// Only shown when Wispr Flow is on this computer. Adds what's new; your own entries stay as they are.
+function WisprImportField({ settings, save }: { settings: SettingsState; save: Save }) {
+  const [available, setAvailable] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState("")
+  useEffect(() => {
+    void window.meetingRecorder.wisprAvailable().then(setAvailable).catch(() => setAvailable(false))
+  }, [])
+  if (!available) return null
+
+  const run = async () => {
+    setBusy(true)
+    setResult("")
+    try {
+      const found = await window.meetingRecorder.readWispr()
+      if (found.error || !found.dictionary || !found.snippets) {
+        setResult(found.error || "Wispr Flow isn't on this computer.")
+        return
+      }
+      const snippets = settings.dictationSnippets || []
+      const byTerm = new Map(found.dictionary.map((entry) => [entry.term.toLowerCase(), entry]))
+      // A word you already have keeps your spelling and gains Wispr Flow's "heard as" variants.
+      let gained = 0
+      const entries = (settings.dictionary || []).map((entry) => {
+        const match = byTerm.get(entry.term.toLowerCase())
+        if (!match) return entry
+        byTerm.delete(entry.term.toLowerCase())
+        const known = new Set(entry.heardAs.map((variant) => variant.toLowerCase()))
+        const extra = match.heardAs.filter((variant) => !known.has(variant.toLowerCase()))
+        gained += extra.length
+        return extra.length ? { ...entry, heardAs: [...entry.heardAs, ...extra] } : entry
+      })
+      const triggers = new Set(snippets.map((snippet) => snippet.trigger.toLowerCase()))
+      // The dictionary holds 300 words and 100 snippets; what doesn't fit is reported, not dropped silently.
+      const newTerms = [...byTerm.values()]
+      const fitTerms = newTerms.slice(0, Math.max(0, 300 - entries.length))
+      const newSnippets = found.snippets.filter((snippet) => !triggers.has(snippet.trigger.toLowerCase()))
+      const fitSnippets = newSnippets.slice(0, Math.max(0, 100 - snippets.length))
+      if (!fitTerms.length && !fitSnippets.length && !gained) {
+        setResult(newTerms.length || newSnippets.length ? "Your dictionary is full. Remove some words to import more." : "You already have everything from Wispr Flow.")
+        return
+      }
+      const saved = await save({ dictionary: [...entries, ...fitTerms], dictationSnippets: [...snippets, ...fitSnippets] })
+      const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
+      const left = newTerms.length - fitTerms.length + newSnippets.length - fitSnippets.length
+      setResult(
+        saved
+          ? `Added ${count(fitTerms.length, "word")} and ${count(fitSnippets.length, "snippet")} from Wispr Flow.${left ? ` ${left} didn't fit; the dictionary holds 300 words and 100 snippets.` : ""}`
+          : "Couldn't save them. Try again.",
+      )
+    } catch {
+      setResult("Couldn't read Wispr Flow's data. Quit Wispr Flow and try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <FieldSeparator />
+      <Field>
+        <FieldTitle>Import from Wispr Flow</FieldTitle>
+        <FieldDescription>
+          Copies your Wispr Flow dictionary and snippets, plus names it kept capitalising for you, like GitHub. Read from this computer only.
+        </FieldDescription>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="secondary" disabled={busy} onClick={() => void run()}>
+            {busy ? "Importing…" : "Import"}
+          </Button>
+          {result ? <span className="text-sm text-muted-foreground">{result}</span> : null}
+        </div>
+      </Field>
     </>
   )
 }
