@@ -14,7 +14,7 @@ permissions:
   contents: read
 jobs:
   mac-dmg:
-    runs-on: macos-latest
+    runs-on: macos-14
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
