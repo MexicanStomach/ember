@@ -471,7 +471,7 @@ async function startRecording({
     const microphone = await openPreferredMicrophone(microphoneLabel)
     microphoneStream = microphone.stream
     liveMicrophoneStream = await openLiveMicrophone(microphone.deviceId, microphoneStream, windows)
-    systemStream = await openSystemStream()
+    systemStream = await openSystemStream({ onStatus: (message) => onStatus(message) })
     const systemAudioTracks = systemStream.getAudioTracks()
     if (systemAudioTracks.length === 0) {
       throw new Error(

@@ -136,6 +136,21 @@ describe("system audio stream", () => {
     stream.getTracks().forEach((track) => track.stop())
   })
 
+  test("a default-device failure during fallback tells the user the call is microphone-only", async () => {
+    installAudio()
+    const calls: string[] = []
+    const statuses: string[] = []
+    const bridge = windowsBridge(calls)
+    install(bridge, async () => {
+      throw new Error("Permission denied")
+    })
+    const stream = await openSystemStream({ onStatus: (message) => statuses.push(message) })
+    bridge.fire({ reason: "silent", message: "process loopback silent; using default device" })
+    await flush()
+    expect(statuses).toEqual(["System audio unavailable. Recording your microphone only"])
+    stream.getTracks().forEach((track) => track.stop())
+  })
+
   test("a start that falls back to the default device stops listening for fallbacks", async () => {
     installAudio()
     const calls: string[] = []

@@ -7,13 +7,21 @@ function openDefaultDeviceStream() {
   return navigator.mediaDevices.getDisplayMedia({ audio: true, video: true })
 }
 
+export const SYSTEM_AUDIO_UNAVAILABLE = "System audio unavailable. Recording your microphone only"
+
 type FallbackResult = { reason: string; message: string }
+
+export interface SystemStreamOptions {
+  /** The recorder's status line, for problems the user should know about mid-call. */
+  onStatus?: (message: string) => void
+}
 
 // subscribe: installs the handler for a mid-call fallback (replaying one that arrived early) and
 // returns the function that stops listening.
 async function openProcessStream(
   sampleRate: number,
   subscribe: (handler: (result: FallbackResult) => void) => () => void,
+  onStatus: (message: string) => void,
 ): Promise<MediaStream> {
   const bridge = window.meetingRecorder
   const context = new AudioContext({ sampleRate, latencyHint: "interactive" })
@@ -59,7 +67,10 @@ async function openProcessStream(
             context.createMediaStreamSource(new MediaStream(tracks)).connect(destination)
             feed.disconnect()
           })
-          .catch((error: unknown) => console.error("Default-device system audio failed:", (error as Error)?.message || error))
+          .catch((error: unknown) => {
+            console.error("Default-device system audio failed:", (error as Error)?.message || error)
+            if (!closed) onStatus(SYSTEM_AUDIO_UNAVAILABLE)
+          })
       }),
     )
     const [track] = destination.stream.getAudioTracks()
@@ -75,7 +86,7 @@ async function openProcessStream(
   }
 }
 
-export async function openSystemStream(): Promise<MediaStream> {
+export async function openSystemStream({ onStatus = () => {} }: SystemStreamOptions = {}): Promise<MediaStream> {
   const bridge = window.meetingRecorder
   if (bridge.platform === "win32" && bridge.startSystemAudio && bridge.onSystemAudioPcm && bridge.onSystemAudioFallback) {
     // Listen before starting: a fallback that fires while start is resolving is kept for the stream.
@@ -94,7 +105,7 @@ export async function openSystemStream(): Promise<MediaStream> {
     }
     try {
       const result = await bridge.startSystemAudio()
-      if (result.mode === "process") return await openProcessStream(result.sampleRate, subscribe)
+      if (result.mode === "process") return await openProcessStream(result.sampleRate, subscribe, onStatus)
       offFallback()
     } catch (error) {
       offFallback()
