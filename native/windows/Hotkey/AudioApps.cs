@@ -19,6 +19,11 @@ internal static class AudioApps
         public bool input {get;set;}
         public bool output {get;set;}
         public List<string> titles {get;set;}=[];
+        // Processes that own the app's active speaker sessions (process loopback targets these), its
+        // microphone sessions, and the loudest speaker session's peak level (0-1, two decimals).
+        public List<uint> pids {get;set;}=[];
+        public List<uint> inputPids {get;set;}=[];
+        public double peak {get;set;}
     }
     static string? ProcessName(uint pid)
     {
@@ -105,7 +110,12 @@ internal static class AudioApps
                     if(name==null)continue;
                     name=OwnerName(pid,name,ref tree);
                     if(!apps.TryGetValue(name,out var app))apps[name]=app=new AppState{bundleId="windows:"+name,name=name};
-                    if(flow==DataFlow.Capture)app.input=true;else app.output=true;
+                    if(flow==DataFlow.Capture){app.input=true;if(!app.inputPids.Contains(pid))app.inputPids.Add(pid);}
+                    else {
+                        app.output=true;
+                        if(!app.pids.Contains(pid))app.pids.Add(pid);
+                        try {app.peak=Math.Max(app.peak,Math.Round(session.AudioMeterInformation.MasterPeakValue,2));} catch {}
+                    }
                 }
             } catch(Exception error){Console.Error.WriteLine("Audio endpoint unavailable: "+error.Message);}
         }
@@ -118,6 +128,7 @@ internal static class AudioApps
             if(title.Length>0&&!app.titles.Contains(title.ToString()))app.titles.Add(title.ToString());
             return true;
         },0);
+        foreach(var app in apps.Values){app.pids.Sort();app.inputPids.Sort();}
         return apps.Values.OrderBy(app=>app.bundleId).ToList();
     }
     public static void Run(bool once=false)

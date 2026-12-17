@@ -3,7 +3,22 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 contextBridge.exposeInMainWorld("meetingRecorder", {
   platform: process.platform,
   appendChunk: (chunk) => ipcRenderer.invoke("recording:append-chunk", chunk),
+  appendTrackChunk: (track, chunk) => ipcRenderer.invoke("recording:append-track-chunk", track, chunk),
   appendLivePcm: (chunk) => ipcRenderer.invoke("transcription:append-pcm", chunk),
+  // Per-app call audio (Windows process loopback); see openSystemStream() in the recorder.
+  startSystemAudio: () => ipcRenderer.invoke("system-audio:start"),
+  stopSystemAudio: () => ipcRenderer.invoke("system-audio:stop"),
+  systemAudioReady: () => ipcRenderer.send("system-audio:ready"),
+  onSystemAudioPcm: (handler) => {
+    const listener = (_event, bytes) => handler(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    ipcRenderer.on("system-audio:pcm", listener);
+    return () => ipcRenderer.removeListener("system-audio:pcm", listener);
+  },
+  onSystemAudioFallback: (handler) => {
+    const listener = (_event, result) => handler(result);
+    ipcRenderer.on("system-audio:fallback", listener);
+    return () => ipcRenderer.removeListener("system-audio:fallback", listener);
+  },
   startAppRecording: (options) => ipcRenderer.invoke("app:start-recording", options),
   stopAppRecording: () => ipcRenderer.invoke("app:stop-recording"),
   hideControls: () => ipcRenderer.invoke("app:hide-controls"),
@@ -304,6 +319,13 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
     const listener = () => handler();
     ipcRenderer.on("recordings:changed", listener);
     return () => ipcRenderer.removeListener("recordings:changed", listener);
+  },
+  remoteRecordingsList: () => ipcRenderer.invoke("recordings:remote-list"),
+  importRemoteRecording: (id) => ipcRenderer.invoke("recordings:import-remote", id),
+  onRemoteRecordingsChanged: (handler) => {
+    const listener = () => handler();
+    ipcRenderer.on("recordings:remote-changed", listener);
+    return () => ipcRenderer.removeListener("recordings:remote-changed", listener);
   },
   onOpenRecording: (handler) => {
     ipcRenderer.on("app:open-recording", (_event, id, edit, share) => handler(id, Boolean(edit), Boolean(share)));

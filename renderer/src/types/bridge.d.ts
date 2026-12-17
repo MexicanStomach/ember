@@ -604,6 +604,19 @@ export interface RecordingSummary {
   editedAt: string
 }
 
+/** A screen recording another device copied to the sync folder: read-only here. */
+export interface RemoteRecording {
+  id: string
+  title: string
+  createdAt: string
+  duration: number
+  deviceName: string
+  deviceId: string | null
+  hasThumb: boolean
+  /** The local copy, once it's been added to this device. */
+  localId: string | null
+}
+
 export interface RecordingFolder {
   id: string
   name: string
@@ -801,6 +814,11 @@ export interface MeetingRecorderBridge {
   onRecordingShare(handler: (progress: { id: string; url: string; state: "uploading" | "done" | "failed"; value: number; error?: string }) => void): () => void
   onRecordingExport(handler: (progress: { id: string; state: "running" | "done" | "failed" | "cancelled"; value: number; error?: string; path?: string }) => void): () => void
   onRecordingsChanged(handler: () => void): () => void
+  /** Other devices' screen recordings in the sync folder (empty while sync is off). */
+  remoteRecordingsList(): Promise<RemoteRecording[]>
+  /** Copies one into this device's library; resolves to its local id. */
+  importRemoteRecording(id: string): Promise<string>
+  onRemoteRecordingsChanged(handler: () => void): () => void
   onOpenRecording(handler: (id: string, edit: boolean, share: boolean) => void): void
   driveStatus(): Promise<DriveStatus>
   driveRequest<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>
@@ -960,12 +978,24 @@ export interface MeetingRecorderBridge {
   draftFollowUp(requestId: string, id: string, kind: "email" | "slack"): Promise<{ text: string; cancelled?: boolean }>
   onAskDelta(handler: (delta: { requestId: string; delta: string }) => void): void
   appendChunk(chunk: ArrayBuffer): Promise<boolean>
+  // The separate raw-microphone ("me") or system-audio ("them") track of a meeting.
+  appendTrackChunk(track: "me" | "them", chunk: ArrayBuffer): Promise<boolean>
   appendLivePcm(chunk: {
     source: "microphone" | "system"
     samples: ArrayBuffer
     startedAt: number | null
     endedAt: number
   }): Promise<boolean>
+  // Per-app call audio (Windows process loopback). Absent on older preloads and other platforms.
+  startSystemAudio?(): Promise<
+    | { mode: "process"; sampleRate: number; pids: number[] }
+    | { mode: "default"; reason: string; message?: string }
+  >
+  stopSystemAudio?(): Promise<boolean>
+  onSystemAudioPcm?(handler: (samples: ArrayBuffer) => void): () => void
+  onSystemAudioFallback?(handler: (result: { reason: string; message: string }) => void): () => void
+  /** The recorder can handle a fallback now; main delivers one it held back. */
+  systemAudioReady?(): void
   startAppRecording(options?: { inPerson?: boolean }): Promise<boolean>
   stopAppRecording(): Promise<boolean>
   hideControls(): Promise<void>

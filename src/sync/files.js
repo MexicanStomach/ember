@@ -10,6 +10,9 @@ const RECORDING_ID = /^\d{8}-\d{6}(-\d+)?$/;
 
 function meetingFile(name, isDirectory) {
   if (isDirectory) return name.endsWith("-shared") && STEM.test(name.slice(0, -7));
+  // <stem>.me.webm / <stem>.them.webm: the meeting's separate microphone and system tracks.
+  const track = /^(.*)\.(?:me|them)\.webm$/.exec(name);
+  if (track) return STEM.test(track[1]);
   const extension = path.extname(name);
   return [".md", ".webm"].includes(extension) && STEM.test(path.basename(name, extension));
 }

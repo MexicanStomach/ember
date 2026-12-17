@@ -86,6 +86,8 @@ const { callNoteCommand } = require("./call-notes");
 const { AppSync, OfflineNotes, effectiveNotesDir } = require("./sync/app-sync");
 const { detectGoogleDriveRoots } = require("./sync/drive-folder");
 const { copyExistingNotes, copyRecordingOut } = require("./sync/files");
+const { listRemoteRecordings, resolveRemoteMediaFile, importRemoteRecording, RemoteListRefresh } = require("./sync/remote-recordings");
+const { loadDevice } = require("./sync/device");
 const { DictionarySuggestions } = require("./dictionary-suggestions");
 const { ClipboardHistory } = require("./clipboard-history");
 const { ClipboardPicker } = require("./clipboard-picker");
@@ -98,6 +100,7 @@ const { ActionSender, Integrations } = require("./action-destinations");
 const { MODEL: VOICE_MODEL, SAME_SPEAKER_IN_ROOM, SpeakerTracker, VoiceBank, VoiceEmbedder, normalize } = require("./speakers");
 const { NotionConnect } = require("./notion-connect");
 const { processMeeting } = require("./process-meeting");
+const { openTrackStreams, writeTrackChunk, closeTrackStreams, discardTrackStreams } = require("./meeting-tracks");
 const { MeetingLibrary } = require("./library");
 const { buildMessages, streamCompletion } = require("./ask");
 const { FOLLOW_UP_KINDS, followUpMessages, voiceSamples } = require("./follow-up");
@@ -114,6 +117,8 @@ const { detectTranscriptionModels } = require("./transcription-models");
 const { segmentSpeaker, ZoomAccessibilityObserver } = require("./zoom-accessibility");
 const { ZoomAutoRecordingController } = require("./zoom-auto-recording");
 const { CallTracker } = require("./call-detection");
+const { ProcessLoopbackCapture, selectLoopbackTargets } = require("./process-loopback");
+const { SystemAudioSession } = require("./system-audio-session");
 const { SegmentQueue } = require("./segment-queue");
 const { TrayIcon } = require("./tray-icon");
 const { Updater } = require("./updater");
@@ -1188,6 +1193,10 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     const paths = await allocateMeetingPaths(settings.notesDir, startedAt);
     const stream = fs.createWriteStream(paths.audioPath, { flags: "wx", mode: 0o600 });
     await waitForStreamOpen(stream);
+    // Your microphone and the system audio, each in its own file beside the mix (optional), on
+    // Windows and macOS alike by design (see meeting-tracks.js). Not for
+    // in-person meetings: the whole room is on the microphone, so the mix is transcribed instead.
+    const trackStreams = inPerson ? {} : await openTrackStreams(paths.audioPath);
     if (inPerson) origin = "in-person";
     const callApp = origin === "zoom-auto" ? zoomAutoRecording?.source() || "Zoom" : null;
     recording = {
@@ -1196,6 +1205,7 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
       ...paths,
       startedAt,
       stream,
+      trackStreams,
       transcriptionModel,
       speakerName: settings.speakerName,
       transcriptSegments: [],
@@ -1244,6 +1254,7 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     await sendRecorderCommand("start", {
       microphoneLabel: settings.microphoneLabel,
       mappedSystemOutputLabel: settings.mappedSystemOutputLabel,
+      inPerson,
     });
     capturing = true;
     if (transcriberLoad && loadWhileRecording && !liveTranscriber) {
@@ -1264,8 +1275,10 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     return true;
   } catch (error) {
     if (capturing) await sendRecorderCommand("stop").catch(() => {});
+    systemAudio.stop();
     if (recording?.stream) recording.stream.destroy();
     if (recording?.audioPath) await fsp.rm(recording.audioPath, { force: true });
+    await discardTrackStreams(recording?.trackStreams).catch(() => {});
     // A model still loading is released once it's loaded, so it isn't left held.
     await transcriberLoad?.catch(() => {});
     await releaseLiveTranscriber();
@@ -1312,13 +1325,15 @@ async function stopRecording({ reason = "manual" } = {}) {
 
   recording.screenWatcher?.stop();
   try {
-    await sendRecorderCommand("stop");
+    await sendRecorderCommand("stop").finally(() => systemAudio.stop());
     await recording.segmentQueue.idle();
     await releaseLiveTranscriber();
     await closeStream(recording.stream);
+    await closeTrackStreams(recording.trackStreams);
     recording.endedAt = new Date();
   } catch (error) {
     if (!recording.stream.closed) recording.stream.destroy();
+    await closeTrackStreams(recording.trackStreams).catch(() => {});
     await releaseLiveTranscriber();
     currentRecording = null;
     setStatus("idle", "Ready — the recording didn't finish cleanly; audio was kept");
@@ -1953,6 +1968,39 @@ ipcMain.handle("recording:append-chunk", async (_event, chunk) => {
     stream.write(Buffer.from(chunk), (error) => (error ? reject(error) : resolve()));
   });
   return true;
+});
+
+// Per-app call audio on Windows: openSystemStream() in the recorder asks for process loopback of
+// the detected call app. Frames go back over IPC; a fallback mid-call (silence while the app plays,
+// or the helper failing) tells the recorder to switch to the default-device loopback.
+let latestAudioApps = [];
+const systemAudio = new SystemAudioSession({
+  createCapture: (handlers) => new ProcessLoopbackCapture({ binaryPath: hotkeyHelperPath(app), ...handlers }),
+});
+ipcMain.handle("system-audio:start", async (event) => {
+  systemAudio.stop();
+  if (process.platform !== "win32") return { mode: "default", reason: "platform" };
+  const target = selectLoopbackTargets(latestAudioApps, callState);
+  if (!target) {
+    console.log("No call app audio to target; recording the default device");
+    return { mode: "default", reason: "no-target" };
+  }
+  return systemAudio.start(event.sender, target);
+});
+
+// The recorder is listening for a fallback: one that fired while it was still starting is sent now.
+ipcMain.on("system-audio:ready", (event) => systemAudio.ready(event.sender));
+
+ipcMain.handle("system-audio:stop", () => {
+  systemAudio.stop();
+  return true;
+});
+
+// A chunk of the separate microphone ("me") or system ("them") track. Best effort: false if that
+// track isn't being saved, so a missing track never stops the recording.
+ipcMain.handle("recording:append-track-chunk", async (_event, track, chunk) => {
+  if (!["starting", "recording", "stopping"].includes(phase) || !currentRecording) return false;
+  return writeTrackChunk(currentRecording.trackStreams, track, chunk);
 });
 
 ipcMain.handle(
@@ -3939,6 +3987,8 @@ async function serveRecordingMedia(request) {
     const [, id, kind] = url.pathname.split("/");
     let file = null;
     if (url.hostname === "recording" && ["video", "thumb", "edited", "finished", "camera", "system"].includes(kind) && recordings?.get(id)) file = recordings.file(id, kind);
+    // Other devices' recordings in the sync folder, read-only: only inside its Recordings folder.
+    else if (url.hostname === "remote-recording") file = await resolveRemoteMediaFile(appSync?.recordingsDir, id, kind);
     // The editor's own files: macOS cursors, wallpapers, and backgrounds and audio you've added.
     else if (url.hostname === "cursor" && /^[a-z-]+$/.test(id)) file = path.join(EDITOR_CURSORS_DIR, `${id}.png`);
     else if (url.hostname === "wallpaper" && /^[\w-]+$/.test(id)) file = path.join(EDITOR_WALLPAPERS_DIR, `${id}${kind === "thumb" ? ".thumb" : ""}.jpg`);
@@ -5210,6 +5260,7 @@ function reconcileOfflineNotes() {
   });
   return offlineNotesRun;
 }
+let remoteListRefresh = null;
 function syncState() {
   return { ...appSync.status(), ...settings.sync, notesDir: settings.notesDir, roots: driveRoots, notice: syncNotice };
 }
@@ -5230,8 +5281,13 @@ function startAppSync() {
     },
   });
   offlineNotes = new OfflineNotes({ statePath: path.join(app.getPath("userData"), "sync-offline-notes.json") });
+  // Other devices' recordings are listed again only after a sync pass finishes (lastSyncAt), at
+  // most every 30 s, not on every progress update.
+  remoteListRefresh?.dispose();
+  remoteListRefresh = new RemoteListRefresh({ notify: () => recorderWindow?.webContents.send("recordings:remote-changed") });
   appSync.on("status", () => {
     sendToPanels("sync:status-changed", syncState());
+    remoteListRefresh.status(appSync.status());
     // Drive came back (or went away): move the notes folder with it, but never mid-call.
     if (phase === "idle" && effectiveNotesDir({ ...settings, notesDir: settingsStore.runtime().notesDir }) !== settings.notesDir) {
       void refreshRuntimeSettings().then(() => {
@@ -5268,13 +5324,35 @@ async function syncRecordingOut(id) {
       id,
       video: plainVideo(id),
       thumb: recordings.file(id, "thumb"),
-      meta: { title: item.title || "", createdAt: item.createdAt, duration: item.duration || 0, device: os.hostname() },
+      meta: { title: item.title || "", createdAt: item.createdAt, duration: item.duration || 0, device: os.hostname(), deviceId: thisDevice().id },
       recordingsDir: folder,
     });
   } catch (error) {
     console.warn("Couldn't copy the recording to the sync folder:", error.message);
   }
 }
+let syncDevice = null;
+function thisDevice() {
+  syncDevice ||= loadDevice(app.getPath("userData"));
+  return { id: syncDevice.id, name: os.hostname() };
+}
+// Other devices' screen recordings, listed from their meta.json: nothing is downloaded until played.
+ipcMain.handle("recordings:remote-list", async () => {
+  const items = await listRemoteRecordings(appSync?.recordingsDir, thisDevice());
+  const local = Object.values(recordings?.items || {});
+  return items.map(({ dir: _dir, files, ...item }) => ({
+    ...item,
+    hasThumb: files.includes("recording.jpg"),
+    localId: local.find((entry) => entry.origin?.id === item.id && entry.origin.deviceName === item.deviceName && entry.origin.deviceId === item.deviceId)?.id || null,
+  }));
+});
+ipcMain.handle("recordings:import-remote", async (_event, id) => {
+  const folder = appSync?.recordingsDir;
+  if (!folder) throw new Error("Sync isn't running, so the other device's recordings can't be reached.");
+  const localId = await importRemoteRecording({ recordingsDir: folder, id: String(id || ""), store: recordings });
+  recordingsChanged();
+  return localId;
+});
 ipcMain.handle("sync:status", () => syncState());
 ipcMain.handle("sync:detect-roots", async () => {
   const roots = await detectDriveRoots();
@@ -5380,6 +5458,7 @@ app.whenReady().then(async () => {
       if (currentRecording) startScreenWatcher(currentRecording);
     },
     onAudioApps: (apps) => {
+      latestAudioApps = apps;
       const call = callTracker.update(apps);
       const changed = JSON.stringify(call) !== JSON.stringify(callState);
       callState = call;
@@ -5388,6 +5467,7 @@ app.whenReady().then(async () => {
         publishZoomState();
       }
       zoomAutoRecording.updateCallState(call);
+      systemAudio.updateApps(apps);
       zoomAutoRecording.updateZoomAudio(apps.some((item) => (item.bundleId === "us.zoom.xos" || item.bundleId === "windows:zoom") && (item.input || item.output)));
       // A call noticed after recording started still gets its screen watched.
       if (currentRecording) startScreenWatcher(currentRecording);
