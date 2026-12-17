@@ -140,6 +140,9 @@ class SettingsStore {
       dictationSnippets: normalizeSnippets(this.data.dictationSnippets),
       dictationWhisper: this.data.dictationWhisper ?? false,
       dictationHistory: this.data.dictationHistory ?? true,
+      dictationDock: this.data.dictationDock ?? true,
+      dictationDockEdge: ["left", "right", "bottom"].includes(this.data.dictationDockEdge) ? this.data.dictationDockEdge : "right",
+      dictationDockDisplay: this.data.dictationDockDisplay || "",
       dictationStylePresets: this.data.dictationStylePresets || {},
       calendarEnabled: this.data.calendarEnabled ?? false,
       calendarAccounts: Array.isArray(this.data.calendarAccounts) ? this.data.calendarAccounts : [],
@@ -237,6 +240,7 @@ class SettingsStore {
       dictationSnippets: runtime.dictationSnippets,
       dictationWhisper: runtime.dictationWhisper,
       dictationHistory: runtime.dictationHistory,
+      dictationDock: runtime.dictationDock,
       dictationStylePresets: runtime.dictationStylePresets,
       calendarEnabled: runtime.calendarEnabled,
       calendarAccounts: runtime.calendarAccounts,
@@ -390,6 +394,9 @@ class SettingsStore {
     if (Array.isArray(update.dictationSnippets)) this.data.dictationSnippets = normalizeSnippets(update.dictationSnippets);
     if (typeof update.dictationWhisper === "boolean") this.data.dictationWhisper = update.dictationWhisper;
     if (typeof update.dictationHistory === "boolean") this.data.dictationHistory = update.dictationHistory;
+    if (typeof update.dictationDock === "boolean") this.data.dictationDock = update.dictationDock;
+    if (["left", "right", "bottom"].includes(update.dictationDockEdge)) this.data.dictationDockEdge = update.dictationDockEdge;
+    if (typeof update.dictationDockDisplay === "string") this.data.dictationDockDisplay = update.dictationDockDisplay.slice(0, 40);
     if (Array.isArray(update.dictationStyleRules)) this.data.dictationStyleRules = normalizeStyleRules(update.dictationStyleRules);
     if (update.dictationStylePresets && typeof update.dictationStylePresets === "object") {
       const presets = {};

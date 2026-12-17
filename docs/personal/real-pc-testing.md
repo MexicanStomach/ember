@@ -165,3 +165,9 @@ Still to check on the real PC:
 - **Browser meetings capture the whole browser's audio,** because Chrome and Edge play every tab from one audio process.
 - **A call that starts after recording has begun** stays on the default device for that meeting.
 - **Cohere Transcribe 2 (MLX) is Mac-only** and isn't in this build.
+
+## Round 6: Ember button, raw history, call echo
+
+- **Ember button.** A thin handle sits on the right edge of the main screen after launch. Point at it: Dictate, Record and Notes open; the Dictate hint shows the shortcut. Click Dictate, speak, click again: the text is typed into the app you were in (the button never takes focus). Drag the handle: dashed outlines appear at left, right and bottom, the nearest one solid; drop and it snaps there and stays there after a restart. Docked at the bottom, the dictation pill sits above it. Settings → Dictation → "Show the Ember button on screen" hides it.
+- **What was heard.** In Dictation history, an entry that cleanup changed has a "What was heard" line with the raw transcript.
+- **Call echo.** On a Meet or Zoom call through laptop speakers, stay silent while the other person talks for a minute. The live transcript should show only the other person, not the same words again under your name. Then talk over them briefly: your words still show.

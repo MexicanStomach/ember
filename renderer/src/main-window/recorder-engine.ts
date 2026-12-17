@@ -541,8 +541,10 @@ async function startRecording({
       createLivePcmCapture(audioContext, liveMicrophoneBus, "microphone", send, {
         adaptive: windows,
         bleedFrom: windows ? systemLevels : undefined,
-        // Read each time: a reopened microphone may come back with or without it.
-        echoCancelled: () => echoCancellationOn(session.liveMicrophoneStream),
+        // Read each time: a reopened microphone may come back with or without it. On Windows it can't
+        // be trusted to remove the call: Chromium only cancels audio it plays itself, and the call
+        // plays from Zoom, Teams or a browser, so the level check runs either way.
+        echoCancelled: () => !windows && echoCancellationOn(session.liveMicrophoneStream),
       }),
       createLivePcmCapture(audioContext, systemSource, "system", send, {
         adaptive: windows,

@@ -23,6 +23,7 @@ export default defineConfig({
         index: resolve(import.meta.dirname, "index.html"),
         settings: resolve(import.meta.dirname, "settings.html"),
         dictation: resolve(import.meta.dirname, "dictation.html"),
+        dock: resolve(import.meta.dirname, "dock.html"),
         onboarding: resolve(import.meta.dirname, "onboarding.html"),
         "ask-card": resolve(import.meta.dirname, "ask-card.html"),
         "coach-chip": resolve(import.meta.dirname, "coach-chip.html"),

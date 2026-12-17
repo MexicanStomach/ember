@@ -160,6 +160,13 @@ class DictationController extends EventEmitter {
     this.#clearTimers();
     this.state = "idle";
     this.helper.setDictating(false);
+    this.emit("state", this.state);
+  }
+
+  /** Starts or finishes a dictation from a click, like pressing the shortcut in toggle mode. */
+  toggle() {
+    if (this.state === "idle") void this.start();
+    else if (this.state === "listening") void this.finish();
   }
 
   async start() {
@@ -171,6 +178,7 @@ class DictationController extends EventEmitter {
     }
     const session = ++this.session;
     this.state = "listening";
+    this.emit("state", this.state);
     this.startedAt = this.now();
     this.helper.setDictating(true);
     this.overlayTimer = this.timers.setTimeout(() => this.overlay.show("listening"), OVERLAY_DELAY_MS);
@@ -200,6 +208,7 @@ class DictationController extends EventEmitter {
     this.timers.clearTimeout(this.limitTimer);
     this.timers.clearTimeout(this.overlayTimer);
     this.state = "transcribing";
+    this.emit("state", this.state);
     this.overlay.show("transcribing");
     try {
       const samples = await this.overlay.stopCapture({ tailMs: TAIL_MS });
@@ -227,8 +236,11 @@ class DictationController extends EventEmitter {
       // Which app the text is going to, so cleanup can match its style.
       const focus = await this.helper.focus().catch(() => null);
       const cleaned = (await this.clean(text, focus)) || text;
+      // What the recognizer heard, kept with the result so history can show it next to the cleanup.
+      this.heard = text;
       if (this.session !== session) return;
       await this.deliver(cleaned, focus);
+      this.heard = "";
       this.#reset();
     } catch (error) {
       if (this.session !== session) return;
@@ -288,7 +300,7 @@ class DictationController extends EventEmitter {
       if (!pasted) {
         // The text stays on the clipboard for the user to paste, so the old contents aren't restored.
         this.overlay.show("copied", FALLBACK_COPY_MESSAGE);
-        this.emit("result", { text, pasted: false, app: focus?.app || "", secure: Boolean(focus?.secure) });
+        this.emit("result", { text, raw: this.heard, pasted: false, app: focus?.app || "", secure: Boolean(focus?.secure) });
         return;
       }
       if (delivery === "paste" && snapshot && !this.getSettings().dictationKeepOnClipboard) {
@@ -305,11 +317,11 @@ class DictationController extends EventEmitter {
         this.pendingRestore = restore;
       }
       this.overlay.show("pasted", delivery === "paste" ? "Pasted" : "Pasted · also on clipboard");
-      this.emit("result", { text, pasted: true, app: focus?.app || "", secure: Boolean(focus?.secure) });
+      this.emit("result", { text, raw: this.heard, pasted: true, app: focus?.app || "", secure: Boolean(focus?.secure) });
     } else {
       this.clipboard.writeText(text);
       this.overlay.show("copied", plan.reason === "elevated" ? ELEVATED_COPY_MESSAGE : "Copied to clipboard");
-      this.emit("result", { text, pasted: false, app: focus?.app || "", secure: Boolean(focus?.secure) });
+      this.emit("result", { text, raw: this.heard, pasted: false, app: focus?.app || "", secure: Boolean(focus?.secure) });
     }
   }
 }
