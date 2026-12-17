@@ -3518,9 +3518,12 @@ ipcMain.handle("wispr:available", async () => {
   return Boolean(file && fs.existsSync(file));
 });
 ipcMain.handle("wispr:read", async () => {
-  const found = wisprImport.readWispr();
-  if (!found) throw new Error("Wispr Flow isn't installed on this computer.");
-  return found;
+  try {
+    return { ...wisprImport.readWispr() };
+  } catch (error) {
+    console.error("[wispr] import failed", error);
+    return { error: "Couldn't read Wispr Flow's data. Quit Wispr Flow and try again." };
+  }
 });
 ipcMain.handle("history:list", async (_event, query) => dictationHistory.list({ query: String(query || "") }));
 ipcMain.handle("history:copy", async (_event, id) => {

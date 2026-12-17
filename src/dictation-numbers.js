@@ -14,7 +14,7 @@ const BIG = "million|billion|trillion";
 const NUMBER_WORD = `(?:${[...Object.keys(UNITS), ...Object.keys(TENS)].join("|")})(?:-(?:${Object.keys(UNITS).slice(1, 10).join("|")}))?`;
 const RUN_WORD = `(?:${NUMBER_WORD}|hundred|thousand)`;
 // A run of number words, with "and" allowed after a scale ("one hundred and fifty").
-const RUN = new RegExp(`(?<![\\p{L}\\p{N}'-])(?:(a)\\s+(?=(?:hundred|thousand)\\b))?(${RUN_WORD}(?:(?:\\s+|\\s+and\\s+)${RUN_WORD})*)(?![\\p{L}\\p{N}'-])`, "giu");
+const RUN = new RegExp(`(?<![\\p{L}\\p{N}'-])(?:(a)\\s+(?=(?:hundred|thousand)\\b))?(${RUN_WORD}(?:(?:(?<=hundred|thousand)\\s+and\\s+|\\s+)${RUN_WORD})*)(?![\\p{L}\\p{N}'-])`, "giu");
 
 function wordValue(word) {
   const lower = word.toLowerCase();
@@ -93,8 +93,10 @@ function joinYears(numbers) {
   return result;
 }
 
-// Only "AM" and "PM" as recognized: a written "a.m." is left as the speaker's choice.
-const MERIDIEM = String.raw`[ap]m(?![\p{L}])`;
+// "AM" and "PM" as recognized, not "am" the verb ("which one am I"). A written "a.m." is left as
+// the speaker's choice.
+const MERIDIEM = String.raw`(?:AM|PM|am|pm)(?![\p{L}])(?!\s+(?:I|we|you|they|he|she|it)\b)`;
+const SPOKEN_MERIDIEM = String.raw`(?:AM|PM)(?![\p{L}])(?!\s+(?:I|we|you|they|he|she|it)\b)`;
 
 function meridiem(text) {
   return /^p/i.test(text) ? "pm" : "am";
@@ -102,7 +104,7 @@ function meridiem(text) {
 
 /** "eight fifteen PM" → "8:15 pm", "three PM" → "3 pm", "8:15 AM" → "8:15 am". */
 function convertTimes(text) {
-  const spoken = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD}(?:\\s+(?:oh\\s+)?${NUMBER_WORD}){0,2})\\s+(${MERIDIEM})`, "giu");
+  const spoken = new RegExp(`(?<![\\p{L}\\p{N}])(${NUMBER_WORD}(?:\\s+(?:oh\\s+)?${NUMBER_WORD}){0,2})\\s+(${SPOKEN_MERIDIEM})`, "gu");
   let result = text.replace(spoken, (match, clock, mark) => {
     const parts = clock.split(/\s+/);
     const hour = wordValue(parts[0]);
@@ -118,22 +120,43 @@ function convertTimes(text) {
     return `${clockText} ${meridiem(mark)}`;
   });
   // Times already in digits only need the am/pm written the same way.
-  result = result.replace(new RegExp(`(?<![\\p{L}])(\\d{1,2}(?::\\d{2})?)\\s*(${MERIDIEM})`, "giu"), (_m, clock, mark) => `${clock} ${meridiem(mark)}`);
+  result = result.replace(new RegExp(`(?<![\\p{L}])(\\d{1,2}(?::\\d{2})?)\\s*(${MERIDIEM})`, "gu"), (_m, clock, mark) => `${clock} ${meridiem(mark)}`);
   return result;
 }
 
+const DIGIT = "(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)";
+const DECIMAL = new RegExp(`(?<![\\p{L}\\p{N}'-])(${RUN_WORD}(?:\\s+${RUN_WORD})*)\\s+point\\s+(${DIGIT}(?:\\s+${DIGIT})*)(?![\\p{L}\\p{N}'-])`, "giu");
+const DIGIT_VALUE = { zero: 0, oh: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
+
+/** "two point five" → "2.5". */
+function convertDecimals(text) {
+  return text.replace(DECIMAL, (match, whole, fraction) => {
+    const numbers = parseRun(whole);
+    if (numbers.length !== 1) return match;
+    return `${numbers[0].value}.${fraction.split(/\s+/).map((word) => DIGIT_VALUE[word.toLowerCase()]).join("")}`;
+  });
+}
+
+// "at nine thirty": two numbers read as a time only after a word that introduces one.
+const BEFORE_TIME = /\b(?:at|by|around|from|until|till|before|after|about|since)\s+$/i;
+
 function convertNumbers(text) {
-  let result = convertTimes(String(text || ""));
+  let result = convertDecimals(convertTimes(String(text || "")));
   result = result.replace(RUN, (match, article, run, offset, whole) => {
     const numbers = joinYears(parseRun(run));
     const after = whole.slice(offset + match.length);
     const unitFollows = new RegExp(`^\\s+(?:percent|dollars?|bucks|${BIG})\\b`, "i").test(after);
     const keepWords = numbers.length === 1 && numbers[0].words === 1 && numbers[0].value <= 3 && !unitFollows && !article;
     if (keepWords) return match;
-    if (numbers.length === 1) return numbers[0].year ? String(numbers[0].value) : format(numbers[0].value);
+    if (numbers.length === 1) {
+      const [number] = numbers;
+      // "two thousand eight" is a year; "two thousand dollars" is money.
+      const spokenYear = /^two\s+thousand\s/i.test(run) && number.value > 2000 && number.value < 2100 && !unitFollows;
+      return number.year || spokenYear ? String(number.value) : format(number.value);
+    }
     // "nine thirty" is a time. Other runs of separate numbers ("one two three") are left as spoken.
     const [hour, minutes] = numbers;
-    if (numbers.length === 2 && hour.value >= 1 && hour.value <= 12 && hour.words === 1 && minutes.value >= 10 && minutes.value <= 59) {
+    if (numbers.length === 2 && BEFORE_TIME.test(whole.slice(0, offset)) && hour.value >= 1 && hour.value <= 12 && hour.words === 1 && minutes.value >= 10 && minutes.value <= 59) {
       return `${hour.value}:${minutes.value}`;
     }
     return match;

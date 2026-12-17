@@ -25,6 +25,35 @@ test("small numbers and idioms stay words", () => {
   assert.equal(convertNumbers("I am free at 8 a.m."), "I am free at 8 a.m.");
 });
 
+test("numbers that aren't amounts or times are left alone", () => {
+  assert.equal(convertNumbers("Which one am I supposed to call?"), "Which one am I supposed to call?");
+  assert.equal(convertNumbers("Between ten and fifteen people came."), "Between 10 and 15 people came.");
+  assert.equal(convertNumbers("He is five ten."), "He is five ten.");
+  assert.equal(convertNumbers("two thousand eight"), "2008");
+  assert.equal(convertNumbers("two thousand dollars"), "$2,000");
+  assert.equal(convertNumbers("two point five percent"), "2.5%");
+});
+
+test("ordinary sentences that only look like fillers keep their words", () => {
+  for (const sentence of [
+    "My PIN is four four four four.",
+    "She said no no no.",
+    "I got an A I think.",
+    "It is for a good cause we believe in.",
+    "Cause and effect.",
+    "However you want to do it.",
+    "Also known as Bob.",
+    "Like it or not, we ship.",
+    "Everyone but John came.",
+    "I cannot help but laugh.",
+    "What is a question mark called?",
+    "The new line feature is out.",
+  ]) {
+    assert.equal(lightCleanup(sentence), sentence);
+  }
+  assert.equal(lightCleanup("I left early, cause I was tired."), "I left early, because I was tired.");
+});
+
 test("opening So, Like and verbal habits are dropped", () => {
   assert.equal(lightCleanup("So we need to ship it. And so the plan is simple."), "We need to ship it. The plan is simple.");
   assert.equal(lightCleanup("Like we talked about, it works."), "We talked about, it works.");
@@ -51,6 +80,7 @@ test("informal words, opening commas, spelled letters and repeats", () => {
 test("spoken punctuation and line breaks", () => {
   assert.equal(lightCleanup("are you coming question mark"), "Are you coming?");
   assert.equal(lightCleanup("first point new paragraph second point"), "First point\n\nSecond point");
+  assert.equal(lightCleanup("first point. New paragraph. Second point"), "First point.\n\nSecond point");
 });
 
 test("code editors only get the safe fixes", () => {

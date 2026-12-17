@@ -34,11 +34,14 @@ function wisprVocabulary(rows) {
       continue;
     }
     if (replacement) {
-      dictionary.push({ term: replacement, heardAs: [phrase] });
+      // Several spellings of one word ("Jon" and "Jhon" → "John") become one entry.
+      const existing = dictionary.find((entry) => entry.term.toLowerCase() === replacement.toLowerCase());
+      if (existing) existing.heardAs.push(phrase);
+      else dictionary.push({ term: replacement, heardAs: [phrase] });
       continue;
     }
     if (/^[\p{Ll}\s]+$/u.test(phrase) || /["“”]/.test(phrase) || COMMON.has(phrase.toLowerCase())) continue;
-    dictionary.push({ term: phrase, heardAs: [] });
+    if (!dictionary.some((entry) => entry.term.toLowerCase() === phrase.toLowerCase())) dictionary.push({ term: phrase, heardAs: [] });
   }
   return { dictionary, snippets };
 }
@@ -105,13 +108,4 @@ function readWispr({ file = wisprDatabasePath(), open = openWisprDatabase, exist
   }
 }
 
-/** Adds what's new to your own lists; anything you already have stays as you set it. */
-function mergeWispr(current, incoming) {
-  const terms = new Set((current.dictionary || []).map((entry) => entry.term.toLowerCase()));
-  const triggers = new Set((current.dictationSnippets || []).map((snippet) => snippet.trigger.toLowerCase()));
-  const dictionary = incoming.dictionary.filter((entry) => !terms.has(entry.term.toLowerCase()));
-  const snippets = incoming.snippets.filter((snippet) => !triggers.has(snippet.trigger.toLowerCase()));
-  return { dictionary, snippets };
-}
-
-module.exports = { learnedCasing, mergeWispr, readWispr, wisprDatabasePath, wisprVocabulary };
+module.exports = { learnedCasing, readWispr, wisprDatabasePath, wisprVocabulary };

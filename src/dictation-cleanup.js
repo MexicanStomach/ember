@@ -11,12 +11,15 @@ const FILLER = "(?:um+|uh+|uhm+|erm+|er|hmm+|mm+|ah+)";
 // The pause commas around a filler go with it: "3,000 users, um, signed up" → "3,000 users signed up".
 const FILLERS = new RegExp(`(?:,\\s*)?(?<![\\w'])${FILLER}(?![\\w'])(?:\\s*,)?`, "gi");
 // Short words people stutter on. "very very" or "had had" can be deliberate, so they're left alone.
+const STUCK = "i|a|an|the|to|and|of|in|on|at|for|with|it|is|was|we|so|but|or|if|my|you|your|he|she|they|this|that|that's|it's|i'm|we're|there|what";
+const NUMBERISH = /\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|\w+ty|hundred|thousand|ha|no|yes|bye|go|very|really)\b/i;
 const STUTTERS = /\b(i|a|an|the|to|and|of|in|on|it|is|we|so|but|my|you|he|she|they|this|that's|it's|i'm)(?:\s+\1\b)+/gi;
 
 // Where a sentence starts: the beginning, after . ! or ?, or on a new line.
 const START = String.raw`(^\s*|[.!?]["”]?[ \t]+|\n[ \t]*)`;
 const startRule = (body, flags = "gi") => new RegExp(`${START}${body}`, flags);
 const JOIN_MAX_WORDS = 12;
+const PRONOUN = String.raw`(?:I|I'm|I've|we|we're|they|they're|you|you're|it|it's|he|she|that's|there's)\b`;
 
 // Each rule was checked against a year of real dictations and how a polished dictation app wrote
 // them, and kept only where it matched what people want most of the time. Order matters.
@@ -28,20 +31,23 @@ const RULES = [
     plain: false,
     apply: (text) =>
       text
-        .replace(/[,.]?\s*\bquestion mark\b[.,?]?/gi, "?")
-        .replace(/[,.]?\s*\bexclamation (?:mark|point)\b[.,!]?/gi, "!")
-        .replace(/[,.]?\s*\bnew paragraph\b[.,]?\s*/gi, "\n\n")
-        .replace(/[,.]?\s*\bnew line\b[.,]?\s*/gi, "\n"),
+        // Only where a sentence ends, so "what is a question mark called" keeps its words.
+        .replace(/[,.]?[ \t]*\b[Qq]uestion mark\b[.,?]?(?=\s*$|[ \t]*\n|[ \t]+[A-Z])/g, "?")
+        .replace(/[,.]?[ \t]*\b[Ee]xclamation (?:mark|point)\b[.,!]?(?=\s*$|[ \t]*\n|[ \t]+[A-Z])/g, "!")
+        // Not "the new line feature" or "a new paragraph about".
+        .replace(/(?<!\b(?:the|a|this|that|our|your|their|my|one|each|every)[ \t]*),?[ \t]*\bnew paragraph\b[.,]?[ \t]*/gi, "\n\n")
+        .replace(/(?<!\b(?:the|a|this|that|our|your|their|my|one|each|every)[ \t]*),?[ \t]*\bnew line\b[.,]?[ \t]*/gi, "\n"),
   },
   { name: "fillers", plain: true, apply: (text) => text.replace(FILLERS, " ") },
-  // A recognizer stuck on a word ("the the the the") or a phrase said twice ("do it do it").
+  // A recognizer stuck on a small word ("the the the the") or a phrase said twice ("do it do it").
+  // Numbers ("four four four four") and words people repeat on purpose ("no no no") are kept.
   {
     name: "repeats",
     plain: true,
     apply: (text) =>
       text
-        .replace(/(?<![\p{L}'])(\p{L}+(?:'\p{L}+)?)(?:[\s,]+\1(?![\p{L}'])){2,}/giu, "$1")
-        .replace(/(?<![\p{L}'])(\p{L}+\s+\p{L}+)(?:\s+\1(?![\p{L}']))+/giu, "$1")
+        .replace(new RegExp(`(?<![\\p{L}'])(${STUCK})(?:[\\s,]+\\1(?![\\p{L}'])){2,}`, "giu"), "$1")
+        .replace(/(?<![\p{L}'])(\p{L}+\s+\p{L}+)(?:\s+\1(?![\p{L}']))+/giu, (match, phrase) => (NUMBERISH.test(phrase) ? match : phrase))
         .replace(STUTTERS, "$1"),
   },
   // Verbal tics with no meaning: "you know" and "I mean" between commas, or opening a sentence.
@@ -54,7 +60,7 @@ const RULES = [
         .replace(startRule(String.raw`(?:(?:you know|I mean),?|like,)\s+`), "$1"),
   },
   // "Like we said" or "Like if it" opening a sentence is a filler; "Like I said" is kept.
-  { name: "leading-like", plain: false, apply: (text) => text.replace(startRule(String.raw`like\s+(?!(?:I|you|we|they) said\b)(?=(?:we|I|you|they|he|she|it|if|the|this|that|there|when|what|so)\b)`), "$1") },
+  { name: "leading-like", plain: false, apply: (text) => text.replace(startRule(String.raw`like\s+(?!(?:I|you|we|they) said\b)(?=(?:we|I|they|he|she|if|there|when|so)\b)`), "$1") },
   // "So" and "And so" opening a sentence add nothing.
   { name: "leading-so", plain: false, apply: (text) => text.replace(startRule(String.raw`(?:and\s+)?so,?\s+(?!(?:many|much|far|long|few|little|good|great|bad|sorry|cool|close|glad|happy|excited|sure|true|yes|no|what|be|do|does|did|can|could|would|should|will|is|was|are|were|am)\b)(?=\p{L})`, "giu"), "$1") },
   // ". But it" reads as one thought: ", but it".
@@ -73,7 +79,7 @@ const RULES = [
   {
     name: "comma-before-but",
     plain: false,
-    apply: (text) => text.replace(/(?<=[\p{L}\p{N}])(?<!\b(?:nothing|anything|everything|all|last|not just|not only))\s+but\s+(?!(?:also|not|for|then)\b)/giu, ", but "),
+    apply: (text) => text.replace(/(?<=[\p{L}\p{N}])(?<!\b(?:nothing|anything|everything|anyone|everyone|no one|nobody|none|all|last|help|not just|not only))\s+but\s+(?!(?:also|not|for|then)\b)/giu, ", but "),
   },
   {
     name: "informal-words",
@@ -84,19 +90,23 @@ const RULES = [
         .replace(/\bGonna\b/g, "Going to")
         .replace(/\bgotta\b/g, "got to")
         .replace(/\bGotta\b/g, "Got to")
-        // "cause" as "because", not the noun: at a sentence start or before a pronoun.
-        .replace(startRule(String.raw`'?cause\b`), "$1Because")
-        .replace(/(?<=[\s,(])'?cause\b(?=\s+(?:I|I'm|we|we're|they|they're|you|you're|it|it's|he|she|that|there|this)\b)/g, "because"),
+        // "cause" as "because", not the noun ("a good cause we believe in"): only opening a sentence
+        // or after a comma, and before a pronoun.
+        .replace(new RegExp(`${START}'?cause(?=\\s+${PRONOUN})`, "gi"), "$1Because")
+        .replace(new RegExp(`(?<=,\\s*)'?cause(?=\\s+${PRONOUN})`, "g"), "because")
+        // Written with an apostrophe, it's always "because".
+        .replace(/(?<=\s)['’]cause\b/g, "because"),
   },
   { name: "numbers", plain: false, apply: (text) => convertNumbers(text) },
   // Sentences that open with these take a comma: "Also, we need", "Okay, let's go".
   {
     name: "opening-comma",
     plain: false,
-    apply: (text) => text.replace(startRule(String.raw`(also|alright|all right|okay|yeah|obviously|awesome|however|well|honestly)(?=\s+\p{L})(?!\s+(?:then|done|and|or)\b)`, "giu"), "$1$2,"),
+    apply: (text) => text.replace(startRule(String.raw`(also|alright|all right|okay|yeah|obviously|well|honestly)(?=\s+\p{L})(?!\s+(?:then|done|and|or|known|as|enough|aware)\b)`, "giu"), "$1$2,"),
   },
-  // Letters spelled out one at a time are one word: "M S T" → "MST".
-  { name: "spelled-letters", plain: false, apply: (text) => text.replace(/(?<![\p{L}\p{N}])(?:[A-Z]\s){1,5}[A-Z](?![\p{L}\p{N}'])/gu, (letters) => letters.replace(/\s/g, "")) },
+  // Three or more letters spelled out one at a time are one word: "M S T" → "MST". Two aren't
+  // ("an A I think"), and neither is a trailing "I".
+  { name: "spelled-letters", plain: false, apply: (text) => text.replace(/(?<![\p{L}\p{N}])(?:[A-Z]\s){2,5}[A-HJ-Z](?![\p{L}\p{N}'])/gu, (letters) => letters.replace(/\s/g, "")) },
 ];
 
 function lightCleanup(text, { capitalize = true, skip = [] } = {}) {

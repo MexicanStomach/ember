@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { learnedCasing, mergeWispr, readWispr, wisprDatabasePath, wisprVocabulary } = require("../src/wispr-import");
+const { learnedCasing, readWispr, wisprDatabasePath, wisprVocabulary } = require("../src/wispr-import");
 
 test("finds Wispr Flow's database on Windows and the Mac", () => {
   assert.equal(wisprDatabasePath({ platform: "win32", env: { APPDATA: "C:\\Users\\a\\AppData\\Roaming" } }), "C:\\Users\\a\\AppData\\Roaming\\Wispr Flow\\flow.sqlite");
@@ -30,7 +30,16 @@ test("names the polished text kept capitalising are learned; sentence starts and
   assert.deepEqual(learnedCasing([pair, pair]), []);
 });
 
-test("reads the database through the given opener and merges only what's new", () => {
+test("several spellings of one word become one entry", () => {
+  const { dictionary } = wisprVocabulary([
+    { phrase: "Jon", replacement: "John", isSnippet: 0, isDeleted: 0, source: "manual" },
+    { phrase: "Jhon", replacement: "John", isSnippet: 0, isDeleted: 0, source: "manual" },
+    { phrase: "John", replacement: null, isSnippet: 0, isDeleted: 0, source: "manual" },
+  ]);
+  assert.deepEqual(dictionary, [{ term: "John", heardAs: ["Jon", "Jhon"] }]);
+});
+
+test("reads the database through the given opener", () => {
   const db = {
     prepare: (sql) => ({
       all: () =>
@@ -43,6 +52,4 @@ test("reads the database through the given opener and merges only what's new", (
   const found = readWispr({ file: "flow.sqlite", exists: () => true, open: () => db });
   assert.deepEqual(found, { dictionary: [{ term: "Acme Corp", heardAs: [] }], snippets: [] });
   assert.equal(readWispr({ file: "missing", exists: () => false }), null);
-  const merged = mergeWispr({ dictionary: [{ term: "acme corp", heardAs: [] }], dictationSnippets: [] }, found);
-  assert.deepEqual(merged, { dictionary: [], snippets: [] });
 });

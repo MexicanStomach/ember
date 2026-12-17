@@ -961,7 +961,7 @@ export interface MeetingRecorderBridge {
   speakerNames(): Promise<string[]>
   dictionarySuggestions(): Promise<DictionarySuggestion[]>
   wisprAvailable(): Promise<boolean>
-  readWispr(): Promise<{ dictionary: { term: string; heardAs: string[] }[]; snippets: { trigger: string; text: string }[] }>
+  readWispr(): Promise<{ dictionary?: { term: string; heardAs: string[] }[]; snippets?: { trigger: string; text: string }[]; error?: string }>
   answerDictionarySuggestion(term: string, accepted: boolean): Promise<boolean>
   onDictionarySuggestions(handler: () => void): () => void
   voicesState(): Promise<VoicesState>

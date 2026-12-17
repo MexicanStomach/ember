@@ -1988,21 +1988,43 @@ function WisprImportField({ settings, save }: { settings: SettingsState; save: S
     setResult("")
     try {
       const found = await window.meetingRecorder.readWispr()
-      const entries = settings.dictionary || []
-      const snippets = settings.dictationSnippets || []
-      const terms = new Set(entries.map((entry) => entry.term.toLowerCase()))
-      const triggers = new Set(snippets.map((snippet) => snippet.trigger.toLowerCase()))
-      const newTerms = found.dictionary.filter((entry) => !terms.has(entry.term.toLowerCase()))
-      const newSnippets = found.snippets.filter((snippet) => !triggers.has(snippet.trigger.toLowerCase()))
-      if (!newTerms.length && !newSnippets.length) {
-        setResult("You already have everything from Wispr Flow.")
+      if (found.error || !found.dictionary || !found.snippets) {
+        setResult(found.error || "Wispr Flow isn't on this computer.")
         return
       }
-      const saved = await save({ dictionary: [...entries, ...newTerms], dictationSnippets: [...snippets, ...newSnippets] })
+      const snippets = settings.dictationSnippets || []
+      const byTerm = new Map(found.dictionary.map((entry) => [entry.term.toLowerCase(), entry]))
+      // A word you already have keeps your spelling and gains Wispr Flow's "heard as" variants.
+      let gained = 0
+      const entries = (settings.dictionary || []).map((entry) => {
+        const match = byTerm.get(entry.term.toLowerCase())
+        if (!match) return entry
+        byTerm.delete(entry.term.toLowerCase())
+        const known = new Set(entry.heardAs.map((variant) => variant.toLowerCase()))
+        const extra = match.heardAs.filter((variant) => !known.has(variant.toLowerCase()))
+        gained += extra.length
+        return extra.length ? { ...entry, heardAs: [...entry.heardAs, ...extra] } : entry
+      })
+      const triggers = new Set(snippets.map((snippet) => snippet.trigger.toLowerCase()))
+      // The dictionary holds 300 words and 100 snippets; what doesn't fit is reported, not dropped silently.
+      const newTerms = [...byTerm.values()]
+      const fitTerms = newTerms.slice(0, Math.max(0, 300 - entries.length))
+      const newSnippets = found.snippets.filter((snippet) => !triggers.has(snippet.trigger.toLowerCase()))
+      const fitSnippets = newSnippets.slice(0, Math.max(0, 100 - snippets.length))
+      if (!fitTerms.length && !fitSnippets.length && !gained) {
+        setResult(newTerms.length || newSnippets.length ? "Your dictionary is full. Remove some words to import more." : "You already have everything from Wispr Flow.")
+        return
+      }
+      const saved = await save({ dictionary: [...entries, ...fitTerms], dictationSnippets: [...snippets, ...fitSnippets] })
       const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
-      setResult(saved ? `Added ${count(newTerms.length, "word")} and ${count(newSnippets.length, "snippet")} from Wispr Flow.` : "Couldn't save them. Try again.")
-    } catch (error) {
-      setResult(error instanceof Error ? error.message : "Couldn't read Wispr Flow.")
+      const left = newTerms.length - fitTerms.length + newSnippets.length - fitSnippets.length
+      setResult(
+        saved
+          ? `Added ${count(fitTerms.length, "word")} and ${count(fitSnippets.length, "snippet")} from Wispr Flow.${left ? ` ${left} didn't fit; the dictionary holds 300 words and 100 snippets.` : ""}`
+          : "Couldn't save them. Try again.",
+      )
+    } catch {
+      setResult("Couldn't read Wispr Flow's data. Quit Wispr Flow and try again.")
     } finally {
       setBusy(false)
     }

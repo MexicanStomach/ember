@@ -134,7 +134,7 @@ On 298 of those recordings run through Ember's Parakeet, the difference from Wis
 | --- | --- |
 | None | 23.9% |
 | Light, before this round | 21.0% |
-| Light, now | 18.3% |
+| Light, now | 18.5% |
 | AI with the on-device Gemma 4 E2B (60 samples) | 16.3% |
 
 What's left is mostly commas and grammar, which only the AI mode can fix. The on-device model takes
