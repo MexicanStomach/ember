@@ -91,6 +91,8 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
   speakerNames: () => ipcRenderer.invoke("voices:names"),
   dictionarySuggestions: () => ipcRenderer.invoke("dictionary:suggestions"),
   answerDictionarySuggestion: (term, accepted) => ipcRenderer.invoke("dictionary:suggestion", term, accepted),
+  wisprAvailable: () => ipcRenderer.invoke("wispr:available"),
+  readWispr: () => ipcRenderer.invoke("wispr:read"),
   onDictionarySuggestions: (handler) => {
     const listener = () => handler();
     ipcRenderer.on("dictionary:suggestions-changed", listener);

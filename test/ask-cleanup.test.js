@@ -24,7 +24,7 @@ const MEETINGS = [
 ];
 
 test("light cleanup removes fillers and stutters but keeps real words", () => {
-  assert.equal(lightCleanup("um so I I think we should uh ship it"), "So I think we should ship it");
+  assert.equal(lightCleanup("um so I I think we should uh ship it"), "I think we should ship it");
   assert.equal(lightCleanup("Er, 3,000 users, um, signed up."), "3,000 users signed up.");
   assert.equal(lightCleanup("The summer was great, umbrella in hand."), "The summer was great, umbrella in hand.");
   assert.equal(lightCleanup("this is very very good, he had had enough"), "This is very very good, he had had enough");

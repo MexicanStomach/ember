@@ -16,7 +16,7 @@ test("track files sit beside the mixed audio", () => {
 test("lines from both tracks are labelled and ordered by when they were said", () => {
   const text = mergeTrackTranscripts([
     {
-      speaker: "Hayden",
+      speaker: "Alex",
       segments: [
         { start: 0.5, end: 2, text: " Hi, can you hear me?" },
         { start: 6, end: 8, text: "Great, let's start." },
@@ -35,9 +35,9 @@ test("lines from both tracks are labelled and ordered by when they were said", (
   assert.equal(
     text,
     [
-      "Hayden: Hi, can you hear me?",
+      "Alex: Hi, can you hear me?",
       "Remote speaker: Yes, loud and clear.",
-      "Hayden: Great, let's start. First item.",
+      "Alex: Great, let's start. First item.",
       "Remote speaker: Sounds good.",
     ].join("\n"),
   );
@@ -58,7 +58,7 @@ test("with both track files, each is transcribed and labelled you versus the rem
   const seen = [];
   const result = await transcribeMeetingAudio({
     audioPath,
-    settings: { speakerName: "Hayden" },
+    settings: { speakerName: "Alex" },
     transcribe: async () => assert.fail("mixed file should not be used"),
     transcribeSegments: async (file) => {
       seen.push(path.basename(file));
@@ -68,7 +68,7 @@ test("with both track files, each is transcribed and labelled you versus the rem
     },
   });
   assert.deepEqual(seen.sort(), ["2026-12-16-0900.me.webm", "2026-12-16-0900.them.webm"]);
-  assert.equal(result.text, "Hayden: Hello.\nRemote speaker: Hi there.");
+  assert.equal(result.text, "Alex: Hello.\nRemote speaker: Hi there.");
   assert.equal(result.provider, "whisper.cpp (ggml-medium.bin), separate tracks");
   await fs.rm(dir, { recursive: true, force: true });
 });
@@ -77,7 +77,7 @@ test("without track files the mixed recording is transcribed as before", async (
   const { dir, audioPath } = await meetingDir();
   const result = await transcribeMeetingAudio({
     audioPath,
-    settings: { speakerName: "Hayden" },
+    settings: { speakerName: "Alex" },
     transcribe: async (file) => ({ text: `mixed ${path.basename(file)}`, provider: "Groq Whisper" }),
     transcribeSegments: async () => assert.fail("tracks are absent"),
   });
@@ -219,7 +219,7 @@ test("an in-person meeting uses the mixed recording even if track files exist", 
   const result = await transcribeMeetingAudio({
     audioPath,
     inPerson: true,
-    settings: { speakerName: "Hayden" },
+    settings: { speakerName: "Alex" },
     transcribe: async () => ({ text: "mixed", provider: "local" }),
     // In person everyone is on the microphone, so there is no Me / Them split to transcribe.
     transcribeSegments: async (file) => {
@@ -292,7 +292,7 @@ test("per-track transcripts drop Me lines that are bleed from the Them track", a
   await fs.writeFile(trackPaths(audioPath).them, "system");
   const result = await transcribeMeetingAudio({
     audioPath,
-    settings: { speakerName: "Hayden" },
+    settings: { speakerName: "Alex" },
     transcribe: async () => assert.fail("tracks exist"),
     transcribeSegments: async (file) => ({
       provider: "x",
@@ -301,7 +301,7 @@ test("per-track transcripts drop Me lines that are bleed from the Them track", a
         : [{ start: 2, end: 4, text: "Can you all see my screen?" }],
     }),
   });
-  assert.equal(result.text, "Hayden: Hi.\nRemote speaker: Can you all see my screen?");
+  assert.equal(result.text, "Alex: Hi.\nRemote speaker: Can you all see my screen?");
   await fs.rm(dir, { recursive: true, force: true });
 });
 
@@ -314,7 +314,7 @@ test("per-track Whisper detects the language once on the mixed file and passes i
   const progress = [];
   const result = await transcribeMeetingAudio({
     audioPath,
-    settings: { speakerName: "Hayden" },
+    settings: { speakerName: "Alex" },
     onProgress: (message) => progress.push(message),
     transcribe: async () => assert.fail("tracks exist"),
     detectLanguage: async (file) => {
@@ -334,7 +334,7 @@ test("per-track Whisper detects the language once on the mixed file and passes i
   ]);
   assert.ok(progress.includes("Transcribing your side…"));
   assert.ok(progress.includes("Transcribing their side…"));
-  assert.equal(result.text, "Hayden: Hallo.\nRemote speaker: Hallo.");
+  assert.equal(result.text, "Alex: Hallo.\nRemote speaker: Hallo.");
   await fs.rm(dir, { recursive: true, force: true });
 });
 

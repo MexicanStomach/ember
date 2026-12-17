@@ -89,6 +89,7 @@ const { copyExistingNotes, copyRecordingOut } = require("./sync/files");
 const { listRemoteRecordings, resolveRemoteMediaFile, importRemoteRecording, RemoteListRefresh } = require("./sync/remote-recordings");
 const { loadDevice } = require("./sync/device");
 const { DictionarySuggestions } = require("./dictionary-suggestions");
+const wisprImport = require("./wispr-import");
 const { ClipboardHistory } = require("./clipboard-history");
 const { ClipboardPicker } = require("./clipboard-picker");
 const { ScreenText } = require("./screen-text");
@@ -3510,6 +3511,16 @@ ipcMain.handle("dictionary:suggestions", async () => (dictionarySuggestions ? di
 ipcMain.handle("dictionary:suggestion", async (_event, term, accepted) => {
   await dictionarySuggestions?.take(String(term || ""), { dismiss: !accepted });
   return true;
+});
+// Wispr Flow's words and snippets, read from its database on this computer. Saved by the page.
+ipcMain.handle("wispr:available", async () => {
+  const file = wisprImport.wisprDatabasePath();
+  return Boolean(file && fs.existsSync(file));
+});
+ipcMain.handle("wispr:read", async () => {
+  const found = wisprImport.readWispr();
+  if (!found) throw new Error("Wispr Flow isn't installed on this computer.");
+  return found;
 });
 ipcMain.handle("history:list", async (_event, query) => dictationHistory.list({ query: String(query || "") }));
 ipcMain.handle("history:copy", async (_event, id) => {

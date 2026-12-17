@@ -525,9 +525,9 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
             {settings.dictationCleanup === "off"
               ? "Pastes exactly what was heard."
               : settings.dictationCleanup !== "ai"
-                ? "Removes um, uh and stutters and fixes capitals, on this Mac."
+                ? `Removes um, uh, stutters and an opening "so", writes numbers as digits and fixes capitals and common commas, on ${window.meetingRecorder.platform === "win32" ? "this PC" : "this Mac"}.`
                 : settings.aiReady && settings.aiLocal
-                  ? "Also applies your corrections and fixes punctuation with the on-device model, on this Mac. It's simpler than a cloud model; falls back to Light if it takes longer than 4 seconds."
+                  ? `Also applies your corrections, adds commas and splits run-on sentences with the on-device model, on ${window.meetingRecorder.platform === "win32" ? "this PC" : "this Mac"}. Long dictations take a few seconds; it falls back to Light after 4 to 12 seconds, depending on length.`
                   : settings.aiReady
                     ? `Also applies your corrections (“Tuesday, no wait, Wednesday”) and fixes punctuation with ${settings.openRouterModel}. The text of each dictation is sent to OpenRouter, never the audio. Falls back to Light if it takes longer than 4 seconds.`
                     : "Needs an OpenRouter key or an on-device model in AI notes. Until then, dictation uses Light."}
@@ -1959,6 +1959,7 @@ function DictionarySection({ settings, save }: { settings: SettingsState; save: 
         ) : null}
         <FieldSeparator />
         <SnippetsField settings={settings} save={save} />
+        <WisprImportField settings={settings} save={save} />
         <FieldSeparator />
         <Field>
           <FieldTitle>Added for you</FieldTitle>
@@ -1968,6 +1969,60 @@ function DictionarySection({ settings, save }: { settings: SettingsState; save: 
           </FieldDescription>
         </Field>
       </FieldGroup>
+    </>
+  )
+}
+
+// Only shown when Wispr Flow is on this computer. Adds what's new; your own entries stay as they are.
+function WisprImportField({ settings, save }: { settings: SettingsState; save: Save }) {
+  const [available, setAvailable] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState("")
+  useEffect(() => {
+    void window.meetingRecorder.wisprAvailable().then(setAvailable).catch(() => setAvailable(false))
+  }, [])
+  if (!available) return null
+
+  const run = async () => {
+    setBusy(true)
+    setResult("")
+    try {
+      const found = await window.meetingRecorder.readWispr()
+      const entries = settings.dictionary || []
+      const snippets = settings.dictationSnippets || []
+      const terms = new Set(entries.map((entry) => entry.term.toLowerCase()))
+      const triggers = new Set(snippets.map((snippet) => snippet.trigger.toLowerCase()))
+      const newTerms = found.dictionary.filter((entry) => !terms.has(entry.term.toLowerCase()))
+      const newSnippets = found.snippets.filter((snippet) => !triggers.has(snippet.trigger.toLowerCase()))
+      if (!newTerms.length && !newSnippets.length) {
+        setResult("You already have everything from Wispr Flow.")
+        return
+      }
+      const saved = await save({ dictionary: [...entries, ...newTerms], dictationSnippets: [...snippets, ...newSnippets] })
+      const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
+      setResult(saved ? `Added ${count(newTerms.length, "word")} and ${count(newSnippets.length, "snippet")} from Wispr Flow.` : "Couldn't save them. Try again.")
+    } catch (error) {
+      setResult(error instanceof Error ? error.message : "Couldn't read Wispr Flow.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <FieldSeparator />
+      <Field>
+        <FieldTitle>Import from Wispr Flow</FieldTitle>
+        <FieldDescription>
+          Copies your Wispr Flow dictionary and snippets, plus names it kept capitalising for you, like GitHub. Read from this computer only.
+        </FieldDescription>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="secondary" disabled={busy} onClick={() => void run()}>
+            {busy ? "Importing…" : "Import"}
+          </Button>
+          {result ? <span className="text-sm text-muted-foreground">{result}</span> : null}
+        </div>
+      </Field>
     </>
   )
 }
