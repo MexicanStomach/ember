@@ -5,7 +5,9 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { wordCount } = require("./stats");
 
-const MAX_ENTRIES = 1000;
+// Each entry also keeps what the recognizer heard before cleanup, so the cleanup can be measured
+// and improved on your own dictations (scripts/eval-dictation-cleanup.js reads an export of them).
+const MAX_ENTRIES = 5000;
 
 class DictationHistory {
   constructor(filePath) {
@@ -36,12 +38,14 @@ class DictationHistory {
     return this.queue;
   }
 
-  async add({ text, app = "", kind = "dictation", instruction = "", at = Date.now() }) {
+  async add({ text, raw = "", app = "", kind = "dictation", instruction = "", at = Date.now() }) {
     const clean = String(text || "").trim();
     if (!clean) return null;
     const entries = await this.#load();
     const entry = { id: crypto.randomUUID(), at, app: String(app || ""), kind, text: clean.slice(0, 20000), words: wordCount(clean) };
     if (instruction) entry.instruction = String(instruction).slice(0, 300);
+    const heard = String(raw || "").trim();
+    if (heard && heard !== clean) entry.raw = heard.slice(0, 20000);
     entries.unshift(entry);
     if (entries.length > MAX_ENTRIES) entries.length = MAX_ENTRIES;
     await this.#save();

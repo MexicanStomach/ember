@@ -7,7 +7,8 @@ const RESULT_VISIBLE_MS = { pasted: 1100, copied: 1800, empty: 1500, cancelled: 
 
 // A floating, non-activating pill near the bottom of the screen that also records the microphone.
 class DictationOverlay {
-  constructor({ getMicrophoneLabel, onCaptureStart = () => {}, onCaptureEnd = () => {} }) {
+  constructor({ getMicrophoneLabel, onCaptureStart = () => {}, onCaptureEnd = () => {}, getBottomInset = () => 0 }) {
+    this.getBottomInset = getBottomInset;
     this.getMicrophoneLabel = getMicrophoneLabel;
     this.onCaptureStart = onCaptureStart;
     this.onCaptureEnd = onCaptureEnd;
@@ -100,7 +101,8 @@ class DictationOverlay {
     const { x, y, width, height } = display.workArea;
     this.window.setBounds({
       x: Math.round(x + (width - WIDTH) / 2),
-      y: Math.round(y + height - HEIGHT - 24),
+      // Sits above the Ember button when that is docked to the bottom of the same screen.
+      y: Math.round(y + height - HEIGHT - 24 - this.getBottomInset(display)),
       width: WIDTH,
       height: HEIGHT,
     });

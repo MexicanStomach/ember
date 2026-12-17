@@ -565,6 +565,15 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
           </FieldContent>
           <Switch id="dictation-history" checked={settings.dictationHistory !== false} onCheckedChange={(checked) => void save({ dictationHistory: checked })} />
         </Field>
+        <Field orientation="horizontal">
+          <FieldContent>
+            <FieldLabel htmlFor="dictation-dock">Show the Ember button on screen</FieldLabel>
+            <FieldDescription>
+              A thin handle on the edge of your screen. Point at it to dictate, record a meeting or open notes. Drag it to the left, right or bottom.
+            </FieldDescription>
+          </FieldContent>
+          <Switch id="dictation-dock" checked={settings.dictationDock !== false} onCheckedChange={(checked) => void save({ dictationDock: checked })} />
+        </Field>
         <FieldSeparator />
         <Field orientation="horizontal">
           <FieldContent>

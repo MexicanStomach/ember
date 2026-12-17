@@ -259,6 +259,7 @@ export interface SettingsState {
   dictationSnippets?: { trigger: string; text: string }[]
   dictationWhisper?: boolean
   dictationHistory?: boolean
+  dictationDock?: boolean
   weeklyDigest?: boolean
   dictationStyleRules?: { app: string; style: string }[]
   dictationStylePresets?: Record<string, "casual" | "formal" | "plain" | "off">
@@ -476,6 +477,7 @@ export interface DictationEntry {
   text: string
   words: number
   instruction?: string
+  raw?: string
 }
 
 export type ClipboardKind = "text" | "link" | "image" | "file" | "qr" | "barcode"
@@ -1156,10 +1158,21 @@ export interface DictationBridge {
   captureStopped(id: number, samples: ArrayBuffer | null, error: string | null): void
 }
 
+// The docked button at a screen edge (src/dock-preload.js).
+export interface DockBridge {
+  onState(handler: (state: { dictation: string; recording: boolean; hotkey: string; edge: string }) => void): void
+  onZones(handler: (state: { active: string }) => void): void
+  setInteractive(interactive: boolean): void
+  action(name: "dictate" | "record" | "notes"): void
+  dragStart(): void
+  dragEnd(): void
+}
+
 declare global {
   interface Window {
     meetingRecorder: MeetingRecorderBridge
     dictation: DictationBridge
+    dock: DockBridge
     askCard: AskCardBridge
     coachChip: CoachChipBridge
     clipboardPicker: ClipboardPickerBridge

@@ -135,6 +135,14 @@ export function HistoryPage({ enabled }: { enabled: boolean }) {
                       <p className="text-[14px] leading-[1.55] whitespace-pre-wrap text-foreground/90" data-selectable>
                         {entry.text}
                       </p>
+                      {entry.raw ? (
+                        <details className="mt-1.5 text-[12px] text-faint">
+                          <summary className="w-fit cursor-default select-none hover:text-muted-foreground">What was heard</summary>
+                          <p className="mt-1 leading-[1.55] whitespace-pre-wrap text-muted-foreground" data-selectable>
+                            {entry.raw}
+                          </p>
+                        </details>
+                      ) : null}
                     </div>
                     <div className="flex shrink-0 items-start gap-1 opacity-60 transition-opacity group-hover:opacity-100">
                       <Button variant="ghost" size="icon-sm" aria-label="Copy" onClick={() => void copy(entry)}>

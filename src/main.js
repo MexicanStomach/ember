@@ -121,6 +121,8 @@ const { CallTracker } = require("./call-detection");
 const { ProcessLoopbackCapture, selectLoopbackTargets } = require("./process-loopback");
 const { SystemAudioSession } = require("./system-audio-session");
 const { SegmentQueue } = require("./segment-queue");
+const { LiveBleedFilter } = require("./live-bleed");
+const { DictationDock } = require("./dictation-dock");
 const { TrayIcon } = require("./tray-icon");
 const { Updater } = require("./updater");
 
@@ -139,6 +141,7 @@ let actionSender = null;
 let settings;
 let transcriptionModels = [];
 let phase = "idle";
+let dictationDock = null;
 let statusMessage = "Ready";
 let currentRecording = null;
 let liveTranscriber = null;
@@ -857,6 +860,10 @@ function driveMenuItems() {
 
 function rebuildMenu() {
   if (app.isReady()) Menu.setApplicationMenu(buildAppMenu());
+  dictationDock?.setState({
+    recording: phase === "recording",
+    hotkey: settings?.dictationEnabled ? hotkeyLabel(settings.dictationHotkey) : "",
+  });
   if (!tray) return;
   trayIcon?.setRecording(phase === "recording");
   tray.setToolTip(phase === "recording" ? "Ember: recording" : "Ember");
@@ -1328,6 +1335,7 @@ async function stopRecording({ reason = "manual" } = {}) {
   try {
     await sendRecorderCommand("stop").finally(() => systemAudio.stop());
     await recording.segmentQueue.idle();
+    recording.bleed?.flush();
     await releaseLiveTranscriber();
     await closeStream(recording.stream);
     await closeTrackStreams(recording.trackStreams);
@@ -1552,6 +1560,7 @@ function ensureHotkeyHelper() {
       const window = currentRecording?.privateSpeech.at(-1);
       if (window && window.end === Infinity) window.end = Date.now() + 500;
     },
+    getBottomInset: (display) => dictationDock?.bottomInset(display) ?? 0,
   });
   dictation = new DictationController({
     helper: hotkeyHelper,
@@ -1638,10 +1647,10 @@ function ensureHotkeyHelper() {
       return null;
     },
   });
-  dictation.on("result", ({ text, app, secure }) => {
+  dictation.on("result", ({ text, raw, app, secure }) => {
     rebuildMenu();
     // Never keep what was dictated into a password field.
-    if (!secure) remember({ text, app, kind: "dictation" });
+    if (!secure) remember({ text, raw, app, kind: "dictation" });
     void usageStats?.recordDictation(text).then(() => recorderWindow?.webContents.send("dashboard:changed"));
   });
   dictation.on("delivery", ({ delivery, reason, focus }) =>
@@ -1650,6 +1659,7 @@ function ensureHotkeyHelper() {
     ),
   );
   dictation.on("error", (error) => console.error("Dictation failed:", error.message));
+  dictation.on("state", (state) => dictationDock?.setState({ dictation: state }));
   return hotkeyHelper;
 }
 
@@ -1879,6 +1889,33 @@ async function refreshRuntimeSettings() {
   syncKnowledge();
   void syncDictation();
   void appSync?.configure(settings.sync);
+  dictationDock?.update();
+}
+
+// The Ember button on the screen edge: Dictate, Record and Notes without opening a window.
+function startDictationDock() {
+  if (dictationDock) return;
+  dictationDock = new DictationDock({
+    getSettings: () => settings,
+    // Moving the button is allowed mid-call, so this skips the settings:save recording guard.
+    savePlacement: async (update) => {
+      await settingsStore.save(update);
+      await loadCoreSettings();
+    },
+    onAction: (action) => {
+      if (action === "notes") return void openMainWindow("now");
+      if (action === "record") {
+        if (phase === "recording") return void stopRecording({ reason: "manual" });
+        if (phase !== "idle") return;
+        zoomAutoRecording?.manualStartRequested();
+        return void startRecording({ origin: "manual" });
+      }
+      if (!dictation || !settings?.dictationEnabled) return void openMainWindow("home");
+      dictation.toggle();
+    },
+  });
+  rebuildMenu();
+  dictationDock.update();
 }
 
 // The installed on-device model the user picked, or null while it's missing or still downloading.
@@ -2021,7 +2058,15 @@ ipcMain.handle(
     const samples = new Float32Array(chunk);
     // Your microphone while you were dictating or asking privately isn't part of the call.
     if (source === "microphone" && recording.privateSpeech.some((window) => endedAt > window.start && startedAt < window.end)) return false;
-    return recording.segmentQueue.push(async () => {
+    // On a call, your microphone's copy of the other side (laptop speakers) is dropped by text.
+    if (!recording.inPerson && !recording.bleed) {
+      recording.bleed = new LiveBleedFilter({
+        emit: (segment) => showLiveSegment(recording, segment),
+        drop: (segment) => console.info(`[live] dropped a microphone line that repeats the call (speaker bleed): ${segment.text.length} chars`),
+      });
+    }
+    const systemDone = source === "system" && recording.bleed ? recording.bleed.systemQueued({ startedAt, endedAt }) : () => {};
+    const job = async () => {
       // Waits here while the model is still loading (Windows starts capture first).
       let transcriber = liveTranscriber || (await recording.transcriberReady);
       if (!transcriber) return;
@@ -2056,11 +2101,10 @@ ipcMain.handle(
       const zoomSpeaker =
         source === "system" ? zoomObserver?.resolveSpeaker({ startedAt, endedAt }) : null;
       let voiceLabel = null;
-      if (embedding && learnSelf) {
-        const print = normalize(embedding);
-        const self = recording.selfVoice;
-        self.sum = self.sum ? self.sum.map((value, index) => value + print[index] * seconds) : print.map((value) => value * seconds);
-        self.seconds += seconds;
+      // Your voice is learned only from lines that turn out to be yours, not the call through the speakers.
+      const learnFrom = embedding && learnSelf ? { print: normalize(embedding), seconds } : null;
+      if (learnFrom) {
+        // Added in showLiveSegment, once the line is known to be yours.
       } else if (embedding && roomVoice) {
         voiceLabel = recording.speakerTracker.add(embedding, seconds);
       } else if (embedding && zoomSpeaker) {
@@ -2092,14 +2136,31 @@ ipcMain.handle(
         start: startedAt ? Math.max(0, (Number(startedAt) - recording.startedAt.getTime()) / 1000) : undefined,
         end: endedAt ? Math.max(0, (Number(endedAt) - recording.startedAt.getTime()) / 1000) : undefined,
       };
-      recording.transcriptSegments.push(segment);
-      recorderWindow?.webContents.send("meeting:transcript", segment);
-      scheduleLiveSummary();
-      const moment = coachSegment(recording);
-      void maybeNudge(moment.tip ? { trigger: moment.tip } : {});
-    });
+      const line = { ...segment, startedAt, endedAt, learnFrom };
+      if (!recording.bleed) showLiveSegment(recording, line);
+      else if (source === "system") recording.bleed.addSystem(line);
+      else recording.bleed.addMicrophone(line);
+    };
+    // The call's audio is no longer waited on once it's transcribed, or dropped from a full queue.
+    return recording.segmentQueue.push(() => job().finally(systemDone)).finally(systemDone);
   },
 );
+
+// Shows a live line and keeps it for the notes. learnFrom is your voice print from this line,
+// added only now, once the line is known to be yours and not the call through your speakers.
+function showLiveSegment(recording, { startedAt: _startedAt, endedAt: _endedAt, learnFrom, ...segment }) {
+  if (recording !== currentRecording) return;
+  if (learnFrom) {
+    const self = recording.selfVoice;
+    self.sum = self.sum ? self.sum.map((value, index) => value + learnFrom.print[index] * learnFrom.seconds) : learnFrom.print.map((value) => value * learnFrom.seconds);
+    self.seconds += learnFrom.seconds;
+  }
+  recording.transcriptSegments.push(segment);
+  recorderWindow?.webContents.send("meeting:transcript", segment);
+  scheduleLiveSummary();
+  const moment = coachSegment(recording);
+  void maybeNudge(moment.tip ? { trigger: moment.tip } : {});
+}
 
 // A call was detected but there's no speech model to transcribe it. Auto-record stays on.
 function notifyModelMissing() {
@@ -5459,6 +5520,8 @@ app.whenReady().then(async () => {
       ? { isModelReady: () => Boolean(activeTranscriptionModel()), onModelMissing: notifyModelMissing }
       : {}),
   });
+  // The edge button is built for this Windows fork; macOS keeps the menu bar as its entry point.
+  if (process.platform === "win32") startDictationDock();
   zoomObserver = new ZoomAccessibilityObserver({
     app,
     onState: (state) => {
