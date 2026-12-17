@@ -994,6 +994,8 @@ export interface MeetingRecorderBridge {
   stopSystemAudio?(): Promise<boolean>
   onSystemAudioPcm?(handler: (samples: ArrayBuffer) => void): () => void
   onSystemAudioFallback?(handler: (result: { reason: string; message: string }) => void): () => void
+  /** The recorder can handle a fallback now; main delivers one it held back. */
+  systemAudioReady?(): void
   startAppRecording(options?: { inPerson?: boolean }): Promise<boolean>
   stopAppRecording(): Promise<boolean>
   hideControls(): Promise<void>
