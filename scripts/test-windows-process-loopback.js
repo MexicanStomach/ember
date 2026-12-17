@@ -5,7 +5,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn, spawnSync } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { LoopbackFrameParser, MINIMUM_BUILD, windowsBuild } = require("../src/process-loopback");
 
 const helper = path.resolve(process.argv[2] || path.join(__dirname, "..", "native", "windows", "bin", "meeting-notes-hotkey.exe"));
@@ -68,8 +68,21 @@ function capture(pid) {
 }
 
 function audioApps() {
-  const result = spawnSync(helper, ["audio-apps"], { encoding: "utf8", windowsHide: true, timeout: 10000 });
-  try { return JSON.parse(result.stdout.trim().split(/\r?\n/).pop()).apps; } catch { return []; }
+  return new Promise((resolve) => {
+    execFile(helper, ["audio-apps"], { encoding: "utf8", windowsHide: true, timeout: 10000 }, (_error, stdout) => {
+      try { resolve(JSON.parse(String(stdout).trim().split(/\r?\n/).pop()).apps); } catch { resolve([]); }
+    });
+  });
+}
+
+// The player's session goes inactive between loops of the tone, so look a few times while it plays.
+async function playerSession(pid) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const session = (await audioApps()).find((app) => app.pids?.includes(pid));
+    if (session) return session;
+    await sleep(600);
+  }
+  return null;
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -86,9 +99,7 @@ async function main() {
   const idle = powershell(`Start-Sleep -Seconds ${CAPTURE_SECONDS + 6}`);
   try {
     await sleep(1200); // PowerShell start-up and the first PlaySync
-    const [target, unrelated] = await Promise.all([capture(player.pid), capture(idle.pid)]);
-    const apps = audioApps();
-    const session = apps.find((app) => app.pids?.includes(player.pid));
+    const [target, unrelated, session] = await Promise.all([capture(player.pid), capture(idle.pid), playerSession(player.pid)]);
     console.log(JSON.stringify({ build, target, unrelated, playerSession: session || null }, null, 2));
     console.log(`Target pid ${player.pid}: RMS ${target.rms.toFixed(4)} (peak ${target.peak.toFixed(3)}, ${target.seconds.toFixed(2)} s)`);
     console.log(`Unrelated pid ${idle.pid}: RMS ${unrelated.rms.toFixed(6)} (peak ${unrelated.peak.toFixed(4)}, ${unrelated.seconds.toFixed(2)} s)`);
