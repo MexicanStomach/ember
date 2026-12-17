@@ -7,7 +7,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 
 type Edge = "left" | "right" | "bottom" | "drag"
-type DockState = { dictation: "idle" | "listening" | "transcribing"; recording: boolean; hotkey: string; edge: Edge }
+type DockState = { dictation: "idle" | "listening" | "transcribing"; recording: boolean; hotkey: string; edge: Edge; canRecord?: boolean }
 type Action = "dictate" | "record" | "notes"
 
 const CLOSE_DELAY_MS = 350
@@ -30,6 +30,9 @@ export function Dock() {
   const vertical = state.edge !== "bottom"
   const active = state.dictation !== "idle"
   const shown = open || dragging
+  const actions: Action[] = state.canRecord === false ? ["dictate", "notes"] : ["dictate", "record", "notes"]
+  // 32 px buttons, 4 px apart, inside 6 px of padding.
+  const length = 12 + 32 * actions.length + 4 * (actions.length - 1)
 
   const enter = () => {
     window.clearTimeout(closeTimer.current)
@@ -99,11 +102,12 @@ export function Dock() {
             role="toolbar"
             aria-label="Ember"
             aria-orientation={vertical ? "vertical" : "horizontal"}
+            style={shown ? (vertical ? { height: length } : { width: length }) : undefined}
             className={cn(
               "flex items-center overflow-hidden border transition-[width,height,background-color,border-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
               vertical ? "flex-col" : "flex-row",
               shown
-                ? cn("gap-1 rounded-[22px] border-white/10 bg-background/95 p-1.5 shadow-[0_8px_24px_rgb(0_0_0/0.35)]", vertical ? "h-[124px] w-11" : "h-11 w-[124px]")
+                ? cn("gap-1 rounded-[22px] border-white/10 bg-background/95 p-1.5 shadow-[0_8px_24px_rgb(0_0_0/0.35)]", vertical ? "w-11" : "h-11")
                 : cn(
                     "rounded-full border-transparent",
                     vertical ? "h-11 w-[5px]" : "h-[5px] w-11",
@@ -120,9 +124,11 @@ export function Dock() {
                     <HugeiconsIcon icon={Mic01Icon} className={cn("size-[18px]", active && "text-live")} strokeWidth={1.8} />
                   )}
                 </DockButton>
-                <DockButton action="record" label={state.recording ? "Stop recording" : "Record meeting"} onHint={setHint} active={state.recording}>
-                  <HugeiconsIcon icon={state.recording ? StopIcon : RecordIcon} className="size-[18px] text-rec" strokeWidth={1.8} />
-                </DockButton>
+                {actions.includes("record") ? (
+                  <DockButton action="record" label={state.recording ? "Stop recording" : "Record meeting"} onHint={setHint} active={state.recording}>
+                    <HugeiconsIcon icon={state.recording ? StopIcon : RecordIcon} className="size-[18px] text-rec" strokeWidth={1.8} />
+                  </DockButton>
+                ) : null}
                 <DockButton action="notes" label="Open notes" onHint={setHint}>
                   <HugeiconsIcon icon={Note01Icon} className="size-[18px]" strokeWidth={1.8} />
                 </DockButton>
@@ -130,7 +136,7 @@ export function Dock() {
             ) : null}
           </div>
         )}
-        {shown && hint && !dragging ? <Hint edge={state.edge} action={hint} state={state} /> : null}
+        {shown && hint && !dragging ? <Hint edge={state.edge} action={hint} state={state} index={actions.indexOf(hint)} length={length} /> : null}
       </div>
     </div>
   )
@@ -168,10 +174,8 @@ function DockButton({
   )
 }
 
-const HINT_INDEX: Record<Action, number> = { dictate: 0, record: 1, notes: 2 }
-
 // Beside the button it's about, on the side away from the screen edge.
-function Hint({ edge, action, state }: { edge: Edge; action: Action; state: DockState }) {
+function Hint({ edge, action, state, index, length }: { edge: Edge; action: Action; state: DockState; index: number; length: number }) {
   const text =
     action === "dictate"
       ? state.dictation === "listening"
@@ -183,7 +187,7 @@ function Hint({ edge, action, state }: { edge: Edge; action: Action; state: Dock
           : "Record meeting"
         : "Open notes"
   // Buttons are 32 px with a 4 px gap, inside 6 px of padding: the centre of button i is 22 + 36i.
-  const offset = 22 + 36 * HINT_INDEX[action] - 62
+  const offset = 22 + 36 * index - length / 2
   const place =
     edge === "right"
       ? { right: "calc(100% + 2px)", top: `calc(50% + ${offset}px)`, transform: "translateY(-50%)" }

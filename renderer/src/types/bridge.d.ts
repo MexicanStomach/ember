@@ -879,6 +879,8 @@ export interface MeetingRecorderBridge {
   setUserNotes(text: string): Promise<boolean>
   installedApps(): Promise<string[]>
   dictationHistory(query: string): Promise<{ entries: DictationEntry[]; total: number }>
+  bosEmberConflict(): Promise<boolean>
+  bosStats(): Promise<{ totalWords: number; todayWords: number; weekWords: number; dictations: number; streak: number }>
   clipboardList(query: string, kind: string): Promise<ClipboardList>
   clipboardPin(id: string, pinned: boolean): Promise<boolean>
   clipboardRemove(id: string): Promise<boolean>
@@ -1160,7 +1162,7 @@ export interface DictationBridge {
 
 // The docked button at a screen edge (src/dock-preload.js).
 export interface DockBridge {
-  onState(handler: (state: { dictation: string; recording: boolean; hotkey: string; edge: string }) => void): void
+  onState(handler: (state: { dictation: string; recording: boolean; hotkey: string; edge: string; canRecord?: boolean }) => void): void
   onZones(handler: (state: { active: string }) => void): void
   setInteractive(interactive: boolean): void
   action(name: "dictate" | "record" | "notes"): void

@@ -33,3 +33,4 @@ native/drive/DriveCore/.build/
 .windows-tools/
 native/windows/**/obj/
 native/windows/**/bin/
+dist-bos/
