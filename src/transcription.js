@@ -28,13 +28,14 @@ async function fileBlob(filePath, type) {
   return new Blob([await fsp.readFile(filePath)], { type });
 }
 
-async function requestApiTranscript({ audioPath, endpoint, key, model, provider, responseFormat = "json" }) {
+async function requestApiTranscript({ audioPath, endpoint, key, model, provider, responseFormat = "json", language = null }) {
   if (!key) throw new Error(`${provider} transcription requires an API key.`);
 
   const form = new FormData();
   form.set("model", model);
   form.set("response_format", responseFormat);
   if (responseFormat === "verbose_json") form.set("timestamp_granularities[]", "segment");
+  if (language) form.set("language", language);
   form.set("file", await fileBlob(audioPath, "audio/webm"), path.basename(audioPath));
 
   const response = await fetch(endpoint, {
@@ -85,7 +86,8 @@ function segmentsFromApi(payload) {
     .filter((segment) => segment.text);
 }
 
-async function transcribeLocally(audioPath, settings, { timed = false } = {}) {
+// language: an ISO code whisper.cpp should use, or null to let it detect (-l auto).
+async function transcribeLocally(audioPath, settings, { timed = false, language = null, run = runCommand } = {}) {
   if (!settings.whisperModel) {
     throw new Error(
       "The whisper.cpp medium model is missing. Run npm run setup:local or set WHISPER_MODEL in .env.",
@@ -97,7 +99,7 @@ async function transcribeLocally(audioPath, settings, { timed = false } = {}) {
   const outputPath = `${outputBase}.${timed ? "json" : "txt"}`;
 
   try {
-    await runCommand(settings.ffmpegBinary, [
+    await run(settings.ffmpegBinary, [
       "-y",
       "-i",
       audioPath,
@@ -111,13 +113,13 @@ async function transcribeLocally(audioPath, settings, { timed = false } = {}) {
       wavPath,
     ]);
 
-    await runCommand(settings.whisperBinary, [
+    await run(settings.whisperBinary, [
       "-m",
       settings.whisperModel,
       "-f",
       wavPath,
       "-l",
-      "auto",
+      language || "auto",
       ...(timed ? ["-oj"] : ["-otxt"]),
       "-of",
       outputBase,
@@ -131,6 +133,44 @@ async function transcribeLocally(audioPath, settings, { timed = false } = {}) {
     return transcript;
   } finally {
     await Promise.allSettled([fsp.rm(wavPath, { force: true }), fsp.rm(outputPath, { force: true })]);
+  }
+}
+
+const DETECT_SECONDS = 30; // whisper decides the language from its first 30 s window
+
+/**
+ * The language spoken in `audioPath`, detected once with whisper.cpp (-dl) on the first 30 s after
+ * any leading silence, or null when there's no local model or nothing was detected. Lets a
+ * meeting's two tracks be transcribed in the same language instead of guessing on each.
+ */
+async function detectLanguage(audioPath, settings, { run = runCommand } = {}) {
+  if (!settings.whisperModel || !settings.whisperBinary || !settings.ffmpegBinary) return null;
+  const wavPath = `${audioPath}.language.16khz.wav`;
+  try {
+    await run(settings.ffmpegBinary, [
+      "-y",
+      "-i",
+      audioPath,
+      "-vn",
+      "-af",
+      "silenceremove=start_periods=1:start_threshold=-45dB",
+      "-t",
+      String(DETECT_SECONDS),
+      "-ac",
+      "1",
+      "-ar",
+      "16000",
+      "-c:a",
+      "pcm_s16le",
+      wavPath,
+    ]);
+    const { stdout = "", stderr = "" } = (await run(settings.whisperBinary, ["-m", settings.whisperModel, "-f", wavPath, "-l", "auto", "-dl", "-np"])) || {};
+    const match = /auto-detected language:\s*([a-z]{2,3})\b/i.exec(`${stderr}\n${stdout}`);
+    return match ? match[1].toLowerCase() : null;
+  } catch {
+    return null;
+  } finally {
+    await fsp.rm(wavPath, { force: true }).catch(() => {});
   }
 }
 
@@ -162,24 +202,25 @@ const API_PROVIDERS = {
 };
 
 // Tries each provider in turn. timed: segments with start/end seconds instead of plain text.
-async function transcribeWith(audioPath, settings, onProgress, { timed }) {
+// language: passed to the provider instead of detecting per file; label: the progress text to show.
+async function transcribeWith(audioPath, settings, onProgress, { timed, language = null, label = null, run = runCommand }) {
   const failures = [];
 
   for (const provider of providerOrder(settings)) {
     try {
-      onProgress(`Transcribing with ${provider === "local" ? "whisper.cpp medium" : provider}…`);
+      onProgress(label || `Transcribing with ${provider === "local" ? "whisper.cpp medium" : provider}…`);
       const api = API_PROVIDERS[provider];
       if (api) {
         const options = { audioPath, endpoint: api.endpoint, key: settings[api.keyName], model: api.model, provider: api.provider };
         return timed
-          ? { segments: segmentsFromApi(await requestApiTranscript({ ...options, responseFormat: "verbose_json" })), provider: api.label }
+          ? { segments: segmentsFromApi(await requestApiTranscript({ ...options, responseFormat: "verbose_json", language })), provider: api.label }
           : { text: await transcribeWithApi(options), provider: api.label };
       }
       if (provider === "local") {
-        const label = `whisper.cpp (${path.basename(settings.whisperModel || "ggml-medium.bin")})`;
+        const name = `whisper.cpp (${path.basename(settings.whisperModel || "ggml-medium.bin")})`;
         return timed
-          ? { segments: await transcribeLocally(audioPath, settings, { timed: true }), provider: label }
-          : { text: await transcribeLocally(audioPath, settings), provider: label };
+          ? { segments: await transcribeLocally(audioPath, settings, { timed: true, language, run }), provider: name }
+          : { text: await transcribeLocally(audioPath, settings), provider: name };
       }
       throw new Error(`Unknown transcription provider: ${provider}`);
     } catch (error) {
@@ -194,9 +235,10 @@ async function transcribeAudio(audioPath, settings, onProgress = () => {}) {
   return transcribeWith(audioPath, settings, onProgress, { timed: false });
 }
 
-// One track of a meeting, with each segment's time so tracks can be merged.
-async function transcribeSegments(audioPath, settings, onProgress = () => {}) {
-  return transcribeWith(audioPath, settings, onProgress, { timed: true });
+// One track of a meeting, with each segment's time so tracks can be merged. options: { language,
+// label, run } (see transcribeWith).
+async function transcribeSegments(audioPath, settings, onProgress = () => {}, options = {}) {
+  return transcribeWith(audioPath, settings, onProgress, { ...options, timed: true });
 }
 
 module.exports = {
@@ -204,6 +246,7 @@ module.exports = {
   transcribeAudio,
   transcribeSegments,
   transcribeLocally,
+  detectLanguage,
   segmentsFromWhisperJson,
   segmentsFromApi,
 };

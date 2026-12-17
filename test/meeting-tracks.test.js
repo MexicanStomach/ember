@@ -304,3 +304,104 @@ test("per-track transcripts drop Me lines that are bleed from the Them track", a
   assert.equal(result.text, "Hayden: Hi.\nRemote speaker: Can you all see my screen?");
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+test("per-track Whisper detects the language once on the mixed file and passes it to both tracks", async () => {
+  const { dir, audioPath } = await meetingDir();
+  await fs.writeFile(trackPaths(audioPath).me, "mic");
+  await fs.writeFile(trackPaths(audioPath).them, "system");
+  const detected = [];
+  const runs = [];
+  const progress = [];
+  const result = await transcribeMeetingAudio({
+    audioPath,
+    settings: { speakerName: "Hayden" },
+    onProgress: (message) => progress.push(message),
+    transcribe: async () => assert.fail("tracks exist"),
+    detectLanguage: async (file) => {
+      detected.push(path.basename(file));
+      return "de";
+    },
+    transcribeSegments: async (file, _settings, onProgress, options) => {
+      runs.push([path.basename(file), options.language]);
+      onProgress(options.label);
+      return { provider: "x", segments: [{ start: file.endsWith(".me.webm") ? 0 : 2, end: 1, text: "Hallo." }] };
+    },
+  });
+  assert.deepEqual(detected, ["2026-12-16-0900.webm"]);
+  assert.deepEqual(runs, [
+    ["2026-12-16-0900.me.webm", "de"],
+    ["2026-12-16-0900.them.webm", "de"],
+  ]);
+  assert.ok(progress.includes("Transcribing your side…"));
+  assert.ok(progress.includes("Transcribing their side…"));
+  assert.equal(result.text, "Hayden: Hallo.\nRemote speaker: Hallo.");
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("when the language can't be detected each track runs with auto detection", async () => {
+  const { dir, audioPath } = await meetingDir();
+  await fs.writeFile(trackPaths(audioPath).me, "mic");
+  await fs.writeFile(trackPaths(audioPath).them, "system");
+  const languages = [];
+  await transcribeMeetingAudio({
+    audioPath,
+    settings: {},
+    transcribe: async () => assert.fail("tracks exist"),
+    detectLanguage: async () => {
+      throw new Error("no whisper.cpp here");
+    },
+    transcribeSegments: async (_file, _settings, _onProgress, options) => {
+      languages.push(options.language);
+      return { provider: "x", segments: [{ start: 0, end: 1, text: "Hi." }] };
+    },
+  });
+  assert.deepEqual(languages, [null, null]);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("whisper.cpp language detection reads the auto-detected code from the first speech", async () => {
+  const { detectLanguage } = require("../src/transcription");
+  const { dir, audioPath } = await meetingDir();
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push([command, args]);
+    if (command === "whisper") return { stdout: "", stderr: "whisper_full_with_state: auto-detected language: fr (p = 0.981)\n" };
+    return { stdout: "", stderr: "" };
+  };
+  const settings = { ffmpegBinary: "ffmpeg", whisperBinary: "whisper", whisperModel: "ggml-medium.bin" };
+  assert.equal(await detectLanguage(audioPath, settings, { run }), "fr");
+  const [ffmpeg, whisper] = calls;
+  assert.equal(ffmpeg[0], "ffmpeg");
+  assert.ok(ffmpeg[1].join(" ").includes("silenceremove"), "skips leading silence");
+  assert.ok(ffmpeg[1].includes("-t"), "only a short clip is converted");
+  assert.deepEqual(whisper[1].slice(whisper[1].indexOf("-l"), whisper[1].indexOf("-l") + 2), ["-l", "auto"]);
+  assert.ok(whisper[1].includes("-dl"));
+  assert.equal(await detectLanguage(audioPath, { ...settings, whisperModel: "" }, { run }), null, "no local model: nothing to detect with");
+  assert.equal(await detectLanguage(audioPath, settings, { run: async () => ({ stdout: "", stderr: "nothing useful" }) }), null);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("a track run with a known language passes it to whisper.cpp instead of -l auto, with the side's progress text", async () => {
+  const { transcribeSegments } = require("../src/transcription");
+  const { dir, audioPath } = await meetingDir();
+  let whisperArgs = null;
+  const run = async (command, args) => {
+    if (command === "whisper") {
+      whisperArgs = args;
+      const base = args[args.indexOf("-of") + 1];
+      await fs.writeFile(`${base}.json`, JSON.stringify({ transcription: [{ offsets: { from: 0, to: 1000 }, text: " Bonjour." }] }));
+    }
+    return { stdout: "", stderr: "" };
+  };
+  const progress = [];
+  const result = await transcribeSegments(
+    audioPath,
+    { transcriptionProvider: "local", ffmpegBinary: "ffmpeg", whisperBinary: "whisper", whisperModel: "ggml-medium.bin" },
+    (message) => progress.push(message),
+    { language: "fr", label: "Transcribing your side…", run },
+  );
+  assert.deepEqual(whisperArgs.slice(whisperArgs.indexOf("-l"), whisperArgs.indexOf("-l") + 2), ["-l", "fr"]);
+  assert.deepEqual(result.segments, [{ start: 0, end: 1, text: "Bonjour." }]);
+  assert.deepEqual(progress, ["Transcribing your side…"]);
+  await fs.rm(dir, { recursive: true, force: true });
+});

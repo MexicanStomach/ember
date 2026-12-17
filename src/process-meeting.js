@@ -1,5 +1,5 @@
 const path = require("node:path");
-const { transcribeAudio, transcribeSegments } = require("./transcription");
+const { transcribeAudio, transcribeSegments, detectLanguage } = require("./transcription");
 const { transcribeMeetingAudio } = require("./meeting-tracks");
 const { summarizeTranscript } = require("./summary");
 const { formatMeetingNote, writeMeetingNote } = require("./note");
@@ -29,7 +29,7 @@ async function processMeeting({
         provider: transcriptionProvider || "Parakeet TDT 0.6B v3",
       }
     : // Separate Me / Them tracks when they were saved; the mixed recording otherwise.
-      await transcribeMeetingAudio({ audioPath, settings, onProgress, speakerName, inPerson, transcribe: transcribeAudio, transcribeSegments });
+      await transcribeMeetingAudio({ audioPath, settings, onProgress, speakerName, inPerson, transcribe: transcribeAudio, transcribeSegments, detectLanguage });
   const summary = await summarizeTranscript(transcription.text, settings, onProgress, { userNotes, sharedScreens: slides, template });
 
   const analysis = {

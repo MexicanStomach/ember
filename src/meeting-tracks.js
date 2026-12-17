@@ -102,14 +102,16 @@ function mergeTrackTranscripts(tracks) {
  * recording as before. An in-person meeting always uses the mixed recording: everyone in the room
  * is on the microphone, so a Me / Them split would label the whole room as you.
  */
-async function transcribeMeetingAudio({ audioPath, settings, onProgress = () => {}, speakerName, inPerson = false, transcribe, transcribeSegments }) {
+async function transcribeMeetingAudio({ audioPath, settings, onProgress = () => {}, speakerName, inPerson = false, transcribe, transcribeSegments, detectLanguage = async () => null }) {
   const tracks = inPerson ? null : await existingTracks(audioPath);
   if (tracks) {
     try {
-      onProgress("Transcribing your track…");
-      const mine = await transcribeSegments(tracks.me, settings, onProgress);
-      onProgress("Transcribing the other side's track…");
-      const theirs = await transcribeSegments(tracks.them, settings, onProgress);
+      // One language for both tracks, detected on the mixed recording (which has both sides'
+      // speech), instead of each track guessing on its own: a quiet track could guess wrong.
+      if (settings?.whisperModel) onProgress("Detecting the language…");
+      const language = await detectLanguage(audioPath, settings).catch(() => null);
+      const mine = await transcribeSegments(tracks.me, settings, onProgress, { language, label: "Transcribing your side…" });
+      const theirs = await transcribeSegments(tracks.them, settings, onProgress, { language, label: "Transcribing their side…" });
       const text = mergeTrackTranscripts([
         { speaker: String(speakerName || settings.speakerName || "").trim() || "Me", segments: dropBleedSegments(mine.segments, theirs.segments) },
         { speaker: REMOTE_SPEAKER, segments: theirs.segments },
