@@ -98,6 +98,7 @@ const { ActionSender, Integrations } = require("./action-destinations");
 const { MODEL: VOICE_MODEL, SAME_SPEAKER_IN_ROOM, SpeakerTracker, VoiceBank, VoiceEmbedder, normalize } = require("./speakers");
 const { NotionConnect } = require("./notion-connect");
 const { processMeeting } = require("./process-meeting");
+const { openTrackStreams, writeTrackChunk, closeTrackStreams, discardTrackStreams } = require("./meeting-tracks");
 const { MeetingLibrary } = require("./library");
 const { buildMessages, streamCompletion } = require("./ask");
 const { FOLLOW_UP_KINDS, followUpMessages, voiceSamples } = require("./follow-up");
@@ -1188,6 +1189,8 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     const paths = await allocateMeetingPaths(settings.notesDir, startedAt);
     const stream = fs.createWriteStream(paths.audioPath, { flags: "wx", mode: 0o600 });
     await waitForStreamOpen(stream);
+    // The raw microphone and the system audio, each in its own file beside the mix (optional).
+    const trackStreams = await openTrackStreams(paths.audioPath);
     if (inPerson) origin = "in-person";
     const callApp = origin === "zoom-auto" ? zoomAutoRecording?.source() || "Zoom" : null;
     recording = {
@@ -1196,6 +1199,7 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
       ...paths,
       startedAt,
       stream,
+      trackStreams,
       transcriptionModel,
       speakerName: settings.speakerName,
       transcriptSegments: [],
@@ -1266,6 +1270,7 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     if (capturing) await sendRecorderCommand("stop").catch(() => {});
     if (recording?.stream) recording.stream.destroy();
     if (recording?.audioPath) await fsp.rm(recording.audioPath, { force: true });
+    await discardTrackStreams(recording?.trackStreams).catch(() => {});
     // A model still loading is released once it's loaded, so it isn't left held.
     await transcriberLoad?.catch(() => {});
     await releaseLiveTranscriber();
@@ -1316,9 +1321,11 @@ async function stopRecording({ reason = "manual" } = {}) {
     await recording.segmentQueue.idle();
     await releaseLiveTranscriber();
     await closeStream(recording.stream);
+    await closeTrackStreams(recording.trackStreams);
     recording.endedAt = new Date();
   } catch (error) {
     if (!recording.stream.closed) recording.stream.destroy();
+    await closeTrackStreams(recording.trackStreams).catch(() => {});
     await releaseLiveTranscriber();
     currentRecording = null;
     setStatus("idle", "Ready — the recording didn't finish cleanly; audio was kept");
@@ -1953,6 +1960,13 @@ ipcMain.handle("recording:append-chunk", async (_event, chunk) => {
     stream.write(Buffer.from(chunk), (error) => (error ? reject(error) : resolve()));
   });
   return true;
+});
+
+// A chunk of the separate microphone ("me") or system ("them") track. Best effort: false if that
+// track isn't being saved, so a missing track never stops the recording.
+ipcMain.handle("recording:append-track-chunk", async (_event, track, chunk) => {
+  if (!["starting", "recording", "stopping"].includes(phase) || !currentRecording) return false;
+  return writeTrackChunk(currentRecording.trackStreams, track, chunk);
 });
 
 ipcMain.handle(

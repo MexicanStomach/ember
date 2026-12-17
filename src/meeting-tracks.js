@@ -2,9 +2,9 @@
 // (system audio), saved beside the mixed <stem>.webm. After a call each is transcribed on its own,
 // so every line is known to be you or the other side, then merged by time.
 
+const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 
-const TRACK_SUFFIXES = [".me.webm", ".them.webm"];
 const REMOTE_SPEAKER = "Remote speaker";
 
 function trackPaths(audioPath) {
@@ -71,4 +71,72 @@ async function transcribeMeetingAudio({ audioPath, settings, onProgress = () => 
   return transcribe(audioPath, settings, onProgress);
 }
 
-module.exports = { TRACK_SUFFIXES, REMOTE_SPEAKER, trackPaths, existingTracks, mergeTrackTranscripts, transcribeMeetingAudio };
+function openStream(filePath) {
+  return new Promise((resolve, reject) => {
+    const stream = fs.createWriteStream(filePath, { flags: "wx", mode: 0o600 });
+    stream.once("open", () => resolve(stream));
+    stream.once("error", reject);
+  });
+}
+
+/**
+ * Opens <stem>.me.webm and <stem>.them.webm for a recording: { me?, them? } → { path, stream }.
+ * A track that can't be opened is left out with a warning; the mixed recording doesn't depend on it.
+ */
+async function openTrackStreams(audioPath) {
+  const streams = {};
+  for (const [track, filePath] of Object.entries(trackPaths(audioPath))) {
+    try {
+      streams[track] = { path: filePath, stream: await openStream(filePath) };
+    } catch (error) {
+      console.warn(`Couldn't open the ${track} track (${filePath}); recording the mixed file only:`, error.message);
+    }
+  }
+  return streams;
+}
+
+async function writeTrackChunk(streams, track, chunk) {
+  const stream = Object.hasOwn(streams || {}, track) ? streams[track].stream : null;
+  if (!stream || stream.destroyed || stream.writableEnded) return false;
+  await new Promise((resolve, reject) => {
+    stream.write(Buffer.from(chunk), (error) => (error ? reject(error) : resolve()));
+  });
+  return true;
+}
+
+function endStream(stream) {
+  if (stream.destroyed || stream.writableEnded) return Promise.resolve();
+  return new Promise((resolve) => {
+    stream.once("error", () => resolve());
+    stream.end(resolve);
+  });
+}
+
+// Finishes both track files; a track that got no audio is removed rather than left empty.
+async function closeTrackStreams(streams) {
+  for (const { path: filePath, stream } of Object.values(streams || {})) {
+    await endStream(stream);
+    if (!(await nonEmpty(filePath))) await fsp.rm(filePath, { force: true });
+  }
+}
+
+// For a recording that never started: the track files go with it.
+async function discardTrackStreams(streams) {
+  for (const { path: filePath, stream } of Object.values(streams || {})) {
+    stream.destroy();
+    await new Promise((resolve) => (stream.closed ? resolve() : stream.once("close", resolve)));
+    await fsp.rm(filePath, { force: true });
+  }
+}
+
+module.exports = {
+  REMOTE_SPEAKER,
+  trackPaths,
+  existingTracks,
+  mergeTrackTranscripts,
+  transcribeMeetingAudio,
+  openTrackStreams,
+  writeTrackChunk,
+  closeTrackStreams,
+  discardTrackStreams,
+};

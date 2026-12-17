@@ -168,3 +168,45 @@ test("whisper.cpp JSON and Whisper API segments become timed segments in seconds
   // No segments in the reply: the whole text as one line at the start.
   assert.deepEqual(segmentsFromApi({ text: " just text " }), [{ start: 0, end: 0, text: "just text" }]);
 });
+
+test("track streams open beside the mixed file, append chunks and drop empty tracks on close", async () => {
+  const { openTrackStreams, writeTrackChunk, closeTrackStreams } = require("../src/meeting-tracks");
+  const { dir, audioPath } = await meetingDir();
+  const streams = await openTrackStreams(audioPath);
+  assert.deepEqual(Object.keys(streams).sort(), ["me", "them"]);
+  assert.equal(await writeTrackChunk(streams, "me", new Uint8Array([1, 2, 3]).buffer), true);
+  assert.equal(await writeTrackChunk(streams, "nobody", new Uint8Array([1]).buffer), false);
+  await closeTrackStreams(streams);
+  assert.deepEqual(await fs.readFile(trackPaths(audioPath).me), Buffer.from([1, 2, 3]));
+  // Nothing arrived for the system track: no empty file is left to confuse transcription or sync.
+  assert.deepEqual((await fs.readdir(dir)).sort(), ["2026-12-16-0900.me.webm", "2026-12-16-0900.webm"]);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("a track file that can't be opened is skipped and the other still records", async () => {
+  const { openTrackStreams, closeTrackStreams } = require("../src/meeting-tracks");
+  const { dir, audioPath } = await meetingDir();
+  await fs.writeFile(trackPaths(audioPath).them, "left over");
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  try {
+    const streams = await openTrackStreams(audioPath);
+    assert.deepEqual(Object.keys(streams), ["me"]);
+    await closeTrackStreams(streams);
+  } finally {
+    console.warn = original;
+  }
+  assert.match(warnings.join("\n"), /them track/);
+  assert.equal(await fs.readFile(trackPaths(audioPath).them, "utf8"), "left over");
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("discarding track streams removes their files", async () => {
+  const { openTrackStreams, discardTrackStreams } = require("../src/meeting-tracks");
+  const { dir, audioPath } = await meetingDir();
+  const streams = await openTrackStreams(audioPath);
+  await discardTrackStreams(streams);
+  assert.deepEqual(await fs.readdir(dir), ["2026-12-16-0900.webm"]);
+  await fs.rm(dir, { recursive: true, force: true });
+});
