@@ -71,15 +71,31 @@ function remoteMediaFile(recordingsDir, id, kind) {
 }
 
 /**
+ * remoteMediaFile, then with links resolved: the real path of the file, or null when it is missing
+ * or its real path is not inside the real Recordings folder (a linked folder or file pointing
+ * elsewhere on this machine). Use this before serving or copying anything.
+ */
+async function resolveRemoteMediaFile(recordingsDir, id, kind) {
+  const file = remoteMediaFile(recordingsDir, id, kind);
+  if (!file) return null;
+  try {
+    const [realFile, realRoot] = await Promise.all([fsp.realpath(file), fsp.realpath(recordingsDir)]);
+    return realFile !== realRoot && isInside(realFile, realRoot) ? realFile : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Copies a synced recording into the local library as a recording of its own (a new id, its
  * title and date kept, and where it came from). Never overwrites anything. Importing the same one
  * again gives back the copy already made. Resolves to the local id.
  */
 async function importRemoteRecording({ recordingsDir, id, store, now = new Date() }) {
-  const video = remoteMediaFile(recordingsDir, id, "video");
-  if (!video) throw new Error("Unknown recording.");
-  const meta = await readMeta(path.dirname(video), fsp.readFile);
-  if (!meta || !fs.existsSync(video)) throw new Error("That recording isn't in the sync folder any more.");
+  if (!remoteMediaFile(recordingsDir, id, "video")) throw new Error("Unknown recording.");
+  const video = await resolveRemoteMediaFile(recordingsDir, id, "video");
+  const meta = video ? await readMeta(path.dirname(video), fsp.readFile) : null;
+  if (!meta) throw new Error("That recording isn't in the sync folder any more.");
   const deviceName = String(meta.device || "").trim() || "another device";
   const origin = { deviceId: typeof meta.deviceId === "string" ? meta.deviceId : null, deviceName, id };
   const existing = Object.values(store.items).find((item) => item.origin?.id === id && item.origin.deviceId === origin.deviceId && item.origin.deviceName === deviceName);
@@ -90,8 +106,8 @@ async function importRemoteRecording({ recordingsDir, id, store, now = new Date(
   await fsp.mkdir(folder, { recursive: true, mode: 0o700 });
   try {
     await fsp.copyFile(video, store.file(localId, "video"), fs.constants.COPYFILE_EXCL);
-    const thumb = remoteMediaFile(recordingsDir, id, "thumb");
-    if (fs.existsSync(thumb)) await fsp.copyFile(thumb, store.file(localId, "thumb"), fs.constants.COPYFILE_EXCL);
+    const thumb = await resolveRemoteMediaFile(recordingsDir, id, "thumb");
+    if (thumb) await fsp.copyFile(thumb, store.file(localId, "thumb"), fs.constants.COPYFILE_EXCL);
   } catch (error) {
     await fsp.rm(folder, { recursive: true, force: true });
     throw error;
@@ -107,4 +123,4 @@ async function importRemoteRecording({ recordingsDir, id, store, now = new Date(
   return localId;
 }
 
-module.exports = { listRemoteRecordings, remoteMediaFile, importRemoteRecording };
+module.exports = { listRemoteRecordings, remoteMediaFile, resolveRemoteMediaFile, importRemoteRecording };

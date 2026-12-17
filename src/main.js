@@ -86,7 +86,7 @@ const { callNoteCommand } = require("./call-notes");
 const { AppSync, OfflineNotes, effectiveNotesDir } = require("./sync/app-sync");
 const { detectGoogleDriveRoots } = require("./sync/drive-folder");
 const { copyExistingNotes, copyRecordingOut } = require("./sync/files");
-const { listRemoteRecordings, remoteMediaFile, importRemoteRecording } = require("./sync/remote-recordings");
+const { listRemoteRecordings, resolveRemoteMediaFile, importRemoteRecording } = require("./sync/remote-recordings");
 const { loadDevice } = require("./sync/device");
 const { DictionarySuggestions } = require("./dictionary-suggestions");
 const { ClipboardHistory } = require("./clipboard-history");
@@ -3988,7 +3988,7 @@ async function serveRecordingMedia(request) {
     let file = null;
     if (url.hostname === "recording" && ["video", "thumb", "edited", "finished", "camera", "system"].includes(kind) && recordings?.get(id)) file = recordings.file(id, kind);
     // Other devices' recordings in the sync folder, read-only: only inside its Recordings folder.
-    else if (url.hostname === "remote-recording") file = remoteMediaFile(appSync?.recordingsDir, id, kind);
+    else if (url.hostname === "remote-recording") file = await resolveRemoteMediaFile(appSync?.recordingsDir, id, kind);
     // The editor's own files: macOS cursors, wallpapers, and backgrounds and audio you've added.
     else if (url.hostname === "cursor" && /^[a-z-]+$/.test(id)) file = path.join(EDITOR_CURSORS_DIR, `${id}.png`);
     else if (url.hostname === "wallpaper" && /^[\w-]+$/.test(id)) file = path.join(EDITOR_WALLPAPERS_DIR, `${id}${kind === "thumb" ? ".thumb" : ""}.jpg`);

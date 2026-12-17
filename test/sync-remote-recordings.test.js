@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { listRemoteRecordings, remoteMediaFile, importRemoteRecording } = require("../src/sync/remote-recordings");
+const { listRemoteRecordings, remoteMediaFile, resolveRemoteMediaFile, importRemoteRecording } = require("../src/sync/remote-recordings");
 const { RecordingsStore } = require("../src/recordings");
 
 const OWN = { id: "11111111-1111-4111-8111-111111111111", name: "this-pc" };
@@ -148,4 +148,37 @@ test("importing something that isn't a synced recording fails and leaves nothing
   await assert.rejects(importRemoteRecording({ recordingsDir: root, id: "20261201-090001", store }));
   assert.deepEqual(Object.keys(store.items), []);
   assert.deepEqual(fs.readdirSync(local).filter((name) => name !== "recordings.json"), []);
+});
+
+test("serving resolves links: a recording folder or file linked outside the Recordings folder is refused", async (t) => {
+  const root = tempDir(t);
+  const outside = tempDir(t);
+  put(root, "20261201-090000", { createdAt: "2026-12-01T09:00:00.000Z" });
+  assert.equal(await resolveRemoteMediaFile(root, "20261201-090000", "video"), fs.realpathSync(path.join(root, "20261201-090000", "recording.mp4")));
+  assert.equal(await resolveRemoteMediaFile(root, "20261201-090000", "thumb"), null, "missing file");
+  assert.equal(await resolveRemoteMediaFile(root, "..", "video"), null);
+
+  // A folder in Recordings that is really a junction / symlink to somewhere else.
+  fs.writeFileSync(path.join(outside, "recording.mp4"), "private");
+  fs.symlinkSync(outside, path.join(root, "20261202-090000"), "junction");
+  assert.equal(remoteMediaFile(root, "20261202-090000", "video"), path.join(root, "20261202-090000", "recording.mp4"), "the path alone looks fine");
+  assert.equal(await resolveRemoteMediaFile(root, "20261202-090000", "video"), null);
+
+  // A file symlink, where the OS lets us make one.
+  const linked = path.join(root, "20261201-090000", "recording.jpg");
+  try {
+    fs.symlinkSync(path.join(outside, "recording.mp4"), linked, "file");
+  } catch {
+    return; // Windows without symlink rights: the junction case above covers it
+  }
+  assert.equal(await resolveRemoteMediaFile(root, "20261201-090000", "thumb"), null);
+});
+
+test("a Recordings folder reached through a link still serves its own files", async (t) => {
+  const real = tempDir(t);
+  const parent = tempDir(t);
+  put(real, "20261201-090000", { createdAt: "2026-12-01T09:00:00.000Z" });
+  const linkedRoot = path.join(parent, "Recordings");
+  fs.symlinkSync(real, linkedRoot, "junction");
+  assert.equal(await resolveRemoteMediaFile(linkedRoot, "20261201-090000", "video"), fs.realpathSync(path.join(real, "20261201-090000", "recording.mp4")));
 });
