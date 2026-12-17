@@ -178,6 +178,20 @@ test("copying existing notes copies notes, audio and shared screens without over
   assert.deepEqual(await copyExistingNotes(from, from), { copied: 0, skipped: 0 });
 });
 
+test("copying existing notes carries a meeting's separate Me / Them tracks", async () => {
+  const from = tempDir("notes-from-");
+  const to = tempDir("notes-to-");
+  await fsp.writeFile(path.join(from, "2026-12-01-0900.webm"), "audio");
+  await fsp.writeFile(path.join(from, "2026-12-01-0900.me.webm"), "mic");
+  await fsp.writeFile(path.join(from, "2026-12-01-0900.them.webm"), "system");
+  await fsp.writeFile(path.join(from, "2026-12-01-0900.other.webm"), "not a track");
+  const copiedNames = [];
+  const result = await copyExistingNotes(from, to, { copiedNames });
+  assert.deepEqual(result, { copied: 3, skipped: 0 });
+  assert.deepEqual(copiedNames.sort(), ["2026-12-01-0900.me.webm", "2026-12-01-0900.them.webm", "2026-12-01-0900.webm"]);
+  assert.equal(await fsp.readFile(path.join(to, "2026-12-01-0900.them.webm"), "utf8"), "system");
+});
+
 test("a finished recording is copied out with its meta.json", async () => {
   const source = tempDir("recording-");
   const recordingsDir = tempDir("synced-recordings-");

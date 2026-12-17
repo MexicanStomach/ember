@@ -129,6 +129,34 @@ test("delete moves the note, its copy and the audio to the Trash", async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+test("separate Me / Them tracks are not listed as meetings and the mixed file stays the audio", async () => {
+  const { root, notesDir, library } = await setup();
+  await fs.writeFile(path.join(notesDir, "2026-09-30-2155.md"), NOTE);
+  await fs.writeFile(path.join(notesDir, "2026-09-30-2155.me.webm"), "mic");
+  await fs.writeFile(path.join(notesDir, "2026-09-30-2155.them.webm"), "system");
+  await fs.writeFile(path.join(notesDir, "2026-09-30-2155.webm"), "audio");
+  await fs.writeFile(path.join(notesDir, "2026-10-01-0900.me.webm"), "orphan mic");
+
+  const { meetings } = await library.list();
+  assert.deepEqual(meetings.map((meeting) => meeting.id), ["2026-09-30-2155"]);
+  assert.equal(meetings[0].hasAudio, true);
+  assert.equal(path.basename(await library.filePath("2026-09-30-2155", "audio")), "2026-09-30-2155.webm");
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+test("delete also moves the separate Me / Them tracks to the Trash", async () => {
+  const { root, notesDir, library, trashed } = await setup();
+  await fs.writeFile(path.join(notesDir, "2026-09-30-2155.md"), NOTE);
+  await fs.writeFile(path.join(notesDir, "2026-09-30-2155.webm"), "audio");
+  await fs.writeFile(path.join(notesDir, "2026-09-30-2155.me.webm"), "mic");
+  await fs.writeFile(path.join(notesDir, "2026-09-30-2155.them.webm"), "system");
+
+  await library.remove("2026-09-30-2155");
+  assert.deepEqual(trashed.sort(), ["2026-09-30-2155.md", "2026-09-30-2155.me.webm", "2026-09-30-2155.them.webm", "2026-09-30-2155.webm"]);
+  assert.deepEqual(await fs.readdir(notesDir), []);
+  await fs.rm(root, { recursive: true, force: true });
+});
+
 test("keeps a copy of a Notion-only call", async () => {
   const { root, copiesDir, library } = await setup();
   await library.saveCopy("2026-09-30-2155", NOTE);

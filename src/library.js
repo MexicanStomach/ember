@@ -332,7 +332,7 @@ class MeetingLibrary {
     });
   }
 
-  // Moves the note, its copy and the audio to the Trash, so a mistake can be undone in Finder.
+  // Moves the note, its copy and the audio (mixed and per-track) to the Trash, so a mistake can be undone in Finder.
   async remove(id) {
     const stem = this.#requireId(id);
     const files = await this.#files();
@@ -340,6 +340,9 @@ class MeetingLibrary {
     const candidates = [
       path.join(notesDir, `${stem}.md`),
       path.join(notesDir, `${stem}.webm`),
+      // The separate Me / Them tracks saved beside the mixed audio.
+      path.join(notesDir, `${stem}.me.webm`),
+      path.join(notesDir, `${stem}.them.webm`),
       path.join(this.copiesDir, `${stem}.md`),
       path.join(this.copiesDir, `${stem}.webm`),
       path.join(notesDir, `${stem}-shared`),
