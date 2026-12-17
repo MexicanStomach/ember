@@ -168,3 +168,22 @@
 - **D2:** Port the coaching switch (071f36c, 595b041, eb04350) and the Zoom-holds-audio fix (e53ab84). Port the transcript-based editor (6a13cc8) if the parakeet worker word timings build on Windows.
 - **D3:** Add a CI job on `macos-latest` that builds an unsigned arm64 DMG from `personal` for the MacBook.
 - **D4:** Write `docs/personal/real-pc-testing.md` after each round.
+
+---
+
+## Round 4 — remaining gaps
+
+### E1: Per-app call audio (WASAPI process loopback)
+- Helper subcommand `meeting-notes-hotkey.exe loopback-capture --pids <pid,...> --rate 48000` runs as its own process. It activates `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK` with `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE` for each pid, mixes the results to mono float32, and writes framed binary PCM to stdout. Header: magic `EMLP`, then `uint32` sample count per frame. JSON status lines go to stderr.
+- **Target pids:** the pids that own the call app's audio sessions, as reported by AudioApps, instead of only the root process. This avoids the known case where new-Teams capture comes back silent.
+- **Fallback:** if the capture stays silent for 8 s while AudioApps reports the session's peak level above 0.01, switch to the existing Chromium default-device loopback and log `"process loopback silent; using default device"`. The same fallback applies when the OS build is below 20348 or activation fails.
+- **Renderer:** the system `MediaStream` comes from `openSystemStream()`. When native PCM is available, IPC chunks feed an `AudioWorkletNode`, which feeds a `MediaStreamAudioDestinationNode`. Everything downstream (mix, VAD, recording) stays the same.
+- **Verify on this PC:** a test script plays a WAV from a child process. Capturing that process's pid must give non-silent PCM, and capturing an unrelated pid must give silence.
+
+### E2: Separate Me / Them tracks
+- Alongside the mixed `<stem>.webm`, save `<stem>.me.webm` (raw mic) and `<stem>.them.webm` (system audio) in the notes folder. The library scan must not list them as meetings.
+- Post-call transcription (the Whisper path and re-transcribe) runs on each track separately and labels the lines with the speaker name versus Remote/voice clusters, merged by timestamp. With no track files, it uses the old mixed path.
+- Deleting a meeting removes all three files. Sync carries them as ordinary meeting files.
+
+### E3: Other devices' screen recordings
+- The Recordings page lists `Ember/Recordings/<id>/meta.json` entries from other devices as read-only rows, labelled "From <device name>". Open plays the synced file, with hydration on demand. Edit and delete are hidden. Importing one into the local library copies it.
