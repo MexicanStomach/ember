@@ -65,6 +65,11 @@ class DictationHistory {
     return { entries: matches.slice(0, limit), total: entries.length };
   }
 
+  /** Every entry, newest first. */
+  async all() {
+    return [...(await this.#load())];
+  }
+
   async get(id) {
     return (await this.#load()).find((entry) => entry.id === id) || null;
   }

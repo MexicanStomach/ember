@@ -1,0 +1,75 @@
+{
+  "appId": "com.mexicanstomach.bosrecorder",
+  "productName": "Bos Recorder",
+  "asar": true,
+  "directories": {
+    "output": "dist-bos"
+  },
+  "extraMetadata": {
+    "main": "bos/main.js",
+    "version": "0.1.0",
+    "description": "Dictation for Windows"
+  },
+  "files": [
+    "src/**/*",
+    "bos/**/*",
+    "!bos/electron-builder.json",
+    "package.json",
+    "renderer/dist/**/*"
+  ],
+  "asarUnpack": [
+    "node_modules/sherpa-onnx-node/**",
+    "node_modules/sherpa-onnx-darwin-arm64/**",
+    "node_modules/sherpa-onnx-win-*/**",
+    "node_modules/tesseract.js/**",
+    "node_modules/tesseract.js-core/**",
+    "node_modules/@tesseract.js-data/eng/**",
+    "node_modules/{bmp-js,idb-keyval,is-url,node-fetch,regenerator-runtime,wasm-feature-detect,zlibjs,whatwg-url,tr46,webidl-conversions}/**",
+    "src/windows-barcodes.js",
+    "src/windows-barcodes-worker.js",
+    "node_modules/@zxing/library/**",
+    "node_modules/@zxing/text-encoding/**",
+    "node_modules/tslib/**",
+    "node_modules/pdfjs-dist/**",
+    "node_modules/@napi-rs/canvas*/**",
+    "node_modules/ts-custom-error/**"
+  ],
+  "win": {
+    "icon": "bos/icon.png",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "native/windows/bin",
+        "to": "bin",
+        "filter": [
+          "**/*",
+          "!**/*.pdb"
+        ]
+      },
+      {
+        "from": "native/parakeet-worker/target/release",
+        "to": "bin",
+        "filter": [
+          "meeting-notes-parakeet-worker.exe",
+          "*.dll"
+        ]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "shortcutName": "Bos Recorder",
+    "artifactName": "Bos-Recorder-${version}-windows-${arch}-setup.${ext}"
+  },
+  "publish": null
+}

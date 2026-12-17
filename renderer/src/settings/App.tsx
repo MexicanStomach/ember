@@ -143,6 +143,12 @@ const SECTIONS: { id: SectionId; label: string; icon: typeof AudioWave01Icon }[]
 
 export type Save = (update: Record<string, unknown>) => Promise<boolean>
 
+// Bos Recorder's window (bos.html) reuses the dictation, dictionary, speech model and AI sections.
+// There they drop what's about meetings and name the right app and computer.
+export const BOS = typeof window !== "undefined" && window.location.pathname.endsWith("/bos.html")
+const PRODUCT = BOS ? "Bos Recorder" : "Ember"
+const DEVICE = window.meetingRecorder?.platform === "win32" ? "this PC" : "this Mac"
+
 function formatBytes(bytes: number) {
   return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${Math.round(bytes / 1e6)} MB`
 }
@@ -242,7 +248,7 @@ export function ModelRow({
   )
 }
 
-function TranscriptionSection({ settings, save }: { settings: SettingsState; save: Save }) {
+export function TranscriptionSection({ settings, save }: { settings: SettingsState; save: Save }) {
   const [models, setModels] = useState<ModelListState | null>(null)
   const [progress, setProgress] = useState<Record<string, ModelProgress>>({})
   const [removing, setRemoving] = useState<CatalogModel | null>(null)
@@ -283,7 +289,7 @@ function TranscriptionSection({ settings, save }: { settings: SettingsState; sav
     <>
       <SectionHeader
         title="Transcription"
-        description="Speech is transcribed on this Mac. Live models transcribe while people talk; Whisper models transcribe after the call ends."
+        description={BOS ? `Speech is turned into text on ${DEVICE}. Live models are the fastest for dictation.` : `Speech is transcribed on ${DEVICE}. Live models transcribe while people talk; Whisper models transcribe after the call ends.`}
       />
       <FieldGroup>
         <Field>
@@ -346,7 +352,7 @@ function TranscriptionSection({ settings, save }: { settings: SettingsState; sav
           )}
           {others.length ? (
             <div className="mt-3 flex flex-col gap-2">
-              <p className="text-[13px] font-medium text-muted-foreground">Also found on this Mac</p>
+              <p className="text-[13px] font-medium text-muted-foreground">Also found on {DEVICE}</p>
               <ItemGroup className="gap-0 border-t border-border">
                 {others.map((model) => (
                   <ModelRow
@@ -367,7 +373,7 @@ function TranscriptionSection({ settings, save }: { settings: SettingsState; sav
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {removing?.label}?</AlertDialogTitle>
             <AlertDialogDescription>
-              It frees {removing?.sizeLabel} on this Mac. You can download it again from this page.
+              It frees {removing?.sizeLabel} on {DEVICE}. You can download it again from this page.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -387,7 +393,7 @@ function TranscriptionSection({ settings, save }: { settings: SettingsState; sav
 
 /* Dictation */
 
-function DictationSection({ settings, save }: { settings: SettingsState; save: Save }) {
+export function DictationSection({ settings, save }: { settings: SettingsState; save: Save }) {
   const [status, setStatus] = useState<DictationStatus | null>(null)
   type Target = "dictationHotkey" | "askHotkey" | "commandHotkey" | "liveHelpHotkey"
   const [capturing, setCapturing] = useState<Target | null>(null)
@@ -430,7 +436,9 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
   const statusLine = !settings.dictationEnabled
     ? null
     : status?.tap === false
-      ? { tone: "warn", text: "Ember needs Accessibility access to see the shortcut. Turn it on in System Settings, Privacy & Security, Accessibility." }
+      ? DEVICE === "this PC"
+        ? { tone: "warn", text: `The shortcut helper isn't running. Quit ${PRODUCT} from the tray and open it again.` }
+        : { tone: "warn", text: `${PRODUCT} needs Accessibility access to see the shortcut. Turn it on in System Settings, Privacy & Security, Accessibility.` }
       : status?.running
         ? { tone: "ok", text: `Ready. ${verb} ${settings.dictationHotkeyLabel} and speak.` }
         : { tone: "", text: "Starting…" }
@@ -439,7 +447,7 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
     <>
       <SectionHeader
         title="Dictation"
-        description="Speak anywhere on your Mac. Your words are typed into the text field you're in, or copied to the clipboard when there isn't one. Esc cancels."
+        description={`Speak anywhere on ${DEVICE}. Your words are typed into the text field you're in, or copied to the clipboard when there isn't one. Esc cancels.`}
       />
       <FieldGroup>
         <Field orientation="horizontal">
@@ -477,8 +485,9 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
           </div>
           {error ? <FieldError>{error}</FieldError> : null}
           <FieldDescription>
-            Any key or combination works: fn, Right ⌥ ⌘ ⌃ ⇧ on their own, F-keys, Home, End, Page Up and Down, Ins, Del. To use fn alone, set
-            System Settings, Keyboard, “Press Globe key to” to Do Nothing.
+            {DEVICE === "this PC"
+              ? "Any key or combination works: Ctrl, Alt, Shift or the Windows key on their own, F-keys, Home, End, Page Up and Down, Ins, Del."
+              : "Any key or combination works: fn, Right ⌥ ⌘ ⌃ ⇧ on their own, F-keys, Home, End, Page Up and Down, Ins, Del. To use fn alone, set System Settings, Keyboard, “Press Globe key to” to Do Nothing."}
           </FieldDescription>
         </Field>
         <Field>
@@ -559,7 +568,7 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
           <FieldContent>
             <FieldLabel htmlFor="dictation-history">Keep dictation history</FieldLabel>
             <FieldDescription>
-              Saves what you dictate and rewrite by voice on this Mac, so you can find and copy it again under Dictation in the main window.
+              Saves what you dictate and rewrite by voice on {DEVICE}, so you can find and copy it again {BOS ? "on Home" : "under Dictation in the main window"}.
               Password fields are never saved.
             </FieldDescription>
           </FieldContent>
@@ -567,13 +576,15 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
         </Field>
         <Field orientation="horizontal">
           <FieldContent>
-            <FieldLabel htmlFor="dictation-dock">Show the Ember button on screen</FieldLabel>
+            <FieldLabel htmlFor="dictation-dock">Show the {PRODUCT} button on screen</FieldLabel>
             <FieldDescription>
-              A thin handle on the edge of your screen. Point at it to dictate, record a meeting or open notes. Drag it to the left, right or bottom.
+              A thin handle on the edge of your screen. Point at it to dictate{BOS ? " or open the app" : ", record a meeting or open notes"}. Drag it to the left, right or bottom.
             </FieldDescription>
           </FieldContent>
           <Switch id="dictation-dock" checked={settings.dictationDock !== false} onCheckedChange={(checked) => void save({ dictationDock: checked })} />
         </Field>
+        {BOS ? null : (
+          <>
         <FieldSeparator />
         <Field orientation="horizontal">
           <FieldContent>
@@ -605,6 +616,8 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
             <FieldDescription>Uses your OpenRouter model, which receives the notes and transcript passages it needs.</FieldDescription>
           </Field>
         ) : null}
+          </>
+        )}
         <FieldSeparator />
         <Field orientation="horizontal">
           <FieldContent>
@@ -640,6 +653,8 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
             <FieldDescription>The selected text and your instruction are sent to your OpenRouter model. Esc cancels.</FieldDescription>
           </Field>
         ) : null}
+        {BOS ? null : (
+          <>
         <FieldSeparator />
         <Field orientation="horizontal">
           <FieldContent>
@@ -670,6 +685,8 @@ function DictationSection({ settings, save }: { settings: SettingsState; save: S
             {liveError ? <FieldError>{liveError}</FieldError> : null}
           </Field>
         ) : null}
+          </>
+        )}
       </FieldGroup>
     </>
   )
@@ -1149,7 +1166,7 @@ export function MicrophoneTest({ deviceId }: { deviceId: string | null }) {
   )
 }
 
-function MicrophoneField({ settings, save }: { settings: SettingsState; save: Save }) {
+export function MicrophoneField({ settings, save }: { settings: SettingsState; save: Save }) {
   const inputs = useMicrophones()
   const current = settings.microphoneLabel || "default"
   const systemDefault = inputs?.find((device) => device.deviceId === "default")
@@ -1852,7 +1869,7 @@ function McpSourcesField() {
   )
 }
 
-function DictionarySection({ settings, save }: { settings: SettingsState; save: Save }) {
+export function DictionarySection({ settings, save }: { settings: SettingsState; save: Save }) {
   const entries = settings.dictionary || []
   const [term, setTerm] = useState("")
   const [heardAs, setHeardAs] = useState("")
@@ -3311,7 +3328,7 @@ function NoteTemplateField({ settings, save }: { settings: SettingsState; save: 
   )
 }
 
-function AiSection({ settings, save }: { settings: SettingsState; save: Save }) {
+export function AiSection({ settings, save }: { settings: SettingsState; save: Save }) {
   const [key, setKey] = useState("")
   const [models, setModels] = useState<OpenRouterModel[] | null>(null)
   const [loadError, setLoadError] = useState("")
@@ -3331,11 +3348,15 @@ function AiSection({ settings, save }: { settings: SettingsState; save: Save }) 
   return (
     <>
       <SectionHeader
-        title="AI notes"
+        title={BOS ? "AI" : "AI notes"}
         description={
           local
-            ? "Notes, Ask, live help, tips, prep cards, digests and drafts run on a model on this Mac. Nothing leaves your Mac."
-            : "Notes, Ask, live help, tips and the rest are written through OpenRouter. Transcript text leaves your Mac for these; audio never does."
+            ? BOS
+              ? `AI cleanup and rewriting run on a model on ${DEVICE}. Nothing leaves it.`
+              : "Notes, Ask, live help, tips, prep cards, digests and drafts run on a model on this Mac. Nothing leaves your Mac."
+            : BOS
+              ? "AI cleanup and rewriting go through OpenRouter. The text you dictate leaves this PC for these; audio never does."
+              : "Notes, Ask, live help, tips and the rest are written through OpenRouter. Transcript text leaves your Mac for these; audio never does."
         }
       />
       <FieldGroup>
@@ -3350,7 +3371,7 @@ function AiSection({ settings, save }: { settings: SettingsState; save: Save }) 
           >
             {[
               ["openrouter", "OpenRouter"],
-              ["local", "This Mac (offline)"],
+              ["local", `${DEVICE === "this PC" ? "This PC" : "This Mac"} (offline)`],
             ].map(([value, label]) => (
               <ToggleGroupItem
                 key={value}
@@ -3370,7 +3391,7 @@ function AiSection({ settings, save }: { settings: SettingsState; save: Save }) 
         <FieldSeparator />
         {local ? <OnDeviceModels settings={settings} save={save} /> : null}
         {local ? <FieldSeparator /> : null}
-        <NoteTemplateField settings={settings} save={save} />
+        {BOS ? null : <NoteTemplateField settings={settings} save={save} />}
       </FieldGroup>
       {!local ? (
       <FieldGroup className="mt-6">

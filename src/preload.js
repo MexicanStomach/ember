@@ -119,6 +119,9 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
   setUserNotes: (text) => ipcRenderer.invoke("meeting:user-notes", text),
   installedApps: () => ipcRenderer.invoke("apps:installed"),
   dictationHistory: (query) => ipcRenderer.invoke("history:list", query),
+  // Bos Recorder only.
+  bosStats: () => ipcRenderer.invoke("bos:stats"),
+  bosEmberConflict: () => ipcRenderer.invoke("bos:ember-conflict"),
   clipboardList: (query, kind) => ipcRenderer.invoke("clipboard:list", query, kind),
   clipboardPin: (id, pinned) => ipcRenderer.invoke("clipboard:pin", id, pinned),
   clipboardRemove: (id) => ipcRenderer.invoke("clipboard:remove", id),
