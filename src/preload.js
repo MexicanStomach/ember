@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 contextBridge.exposeInMainWorld("meetingRecorder", {
   platform: process.platform,
   appendChunk: (chunk) => ipcRenderer.invoke("recording:append-chunk", chunk),
+  appendTrackChunk: (track, chunk) => ipcRenderer.invoke("recording:append-track-chunk", track, chunk),
   appendLivePcm: (chunk) => ipcRenderer.invoke("transcription:append-pcm", chunk),
   // Per-app call audio (Windows process loopback); see openSystemStream() in the recorder.
   startSystemAudio: () => ipcRenderer.invoke("system-audio:start"),

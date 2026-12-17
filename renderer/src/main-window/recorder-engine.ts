@@ -4,6 +4,7 @@
 // adapts to the room's noise, cancels echo, drops speaker bleed and survives microphone changes.
 
 import { openSystemStream } from "./system-stream"
+import { monoDestination, startTrackRecorder, stopTrackRecorders, type TrackRecorder } from "./track-recorder"
 
 type Source = "microphone" | "system"
 
@@ -33,6 +34,9 @@ interface Session {
   destination: MediaStreamAudioDestinationNode
   recorder: MediaRecorder
   chunkQueue: Promise<unknown>
+  // The separate Me / Them tracks beside the mix (either may be missing) and the nodes they record.
+  trackRecorders: TrackRecorder[]
+  trackDestinations: MediaStreamAudioDestinationNode[]
   transcriptQueue: Promise<unknown>
   pendingSegments: Set<Promise<unknown>>
   livePcm: LiveCapture[]
@@ -506,6 +510,8 @@ async function startRecording({
       destination,
       recorder,
       chunkQueue: Promise.resolve(),
+      trackRecorders: [],
+      trackDestinations: [],
       transcriptQueue: Promise.resolve(),
       pendingSegments: new Set(),
       livePcm: [],
@@ -549,6 +555,7 @@ async function startRecording({
       })
     })
     recorder.start(1000)
+    startTracks(session, { me: microphoneBus, them: systemSource }, mimeType)
     activeSession = session
     if (windows) {
       watchMicrophone(session)
@@ -573,6 +580,24 @@ async function startRecording({
     if (audioContext && audioContext.state !== "closed") await audioContext.close()
     onStatus(`Recorder error: ${(error as Error).message}`)
     throw error
+  }
+}
+
+// Me = the raw microphone bus (survives a reopened microphone), Them = the system audio, each its
+// own file. Best effort: a track that can't start is skipped and the mix records as normal.
+function startTracks(session: Session, sources: { me: AudioNode; them: AudioNode }, mimeType: string) {
+  for (const track of ["me", "them"] as const) {
+    try {
+      const destination = monoDestination(session.audioContext, sources[track])
+      session.trackDestinations.push(destination)
+      const recorder = startTrackRecorder(track, destination.stream, {
+        mimeType,
+        send: (name, chunk) => window.meetingRecorder.appendTrackChunk(name, chunk),
+      })
+      if (recorder) session.trackRecorders.push(recorder)
+    } catch (error) {
+      console.warn(`Couldn't start the ${track} track; recording the mixed file only:`, (error as Error)?.message || error)
+    }
   }
 }
 
@@ -615,11 +640,13 @@ async function stopRecording() {
     session.recorder.stop()
   })
   await session.chunkQueue
+  await stopTrackRecorders(session.trackRecorders)
   // Cleared first so a microphone track ending here isn't taken for a disconnect.
   activeSession = null
   stopStreams(session.microphoneStream, session.liveMicrophoneStream)
   session.systemStream.getTracks().forEach((track) => track.stop())
   session.destination.stream.getTracks().forEach((track) => track.stop())
+  for (const destination of session.trackDestinations) destination.stream.getTracks().forEach((track) => track.stop())
   await session.audioContext.close()
   onStatus("Preparing final notes…")
   return { stopped: true }

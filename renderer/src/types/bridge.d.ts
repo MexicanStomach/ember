@@ -960,6 +960,8 @@ export interface MeetingRecorderBridge {
   draftFollowUp(requestId: string, id: string, kind: "email" | "slack"): Promise<{ text: string; cancelled?: boolean }>
   onAskDelta(handler: (delta: { requestId: string; delta: string }) => void): void
   appendChunk(chunk: ArrayBuffer): Promise<boolean>
+  // The separate raw-microphone ("me") or system-audio ("them") track of a meeting.
+  appendTrackChunk(track: "me" | "them", chunk: ArrayBuffer): Promise<boolean>
   appendLivePcm(chunk: {
     source: "microphone" | "system"
     samples: ArrayBuffer
