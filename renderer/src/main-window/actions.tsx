@@ -43,7 +43,9 @@ export function ActionCheck({ done, label, onToggle, className }: { done: boolea
 
 const key = (item: Pick<ActionItemEntry, "meetingId" | "index">) => `${item.meetingId}#${item.index}`
 
-const DESTINATION_LABEL: Record<ActionDestination, string> = { linear: "Linear", notion: "Notion", reminders: window.meetingRecorder.platform === "win32" ? "Microsoft To Do" : "Reminders" }
+const DESTINATION_LABEL: Record<ActionDestination, string> = { linear: "Linear", notion: "Notion", // Read when the module loads, so it must not assume this window has the main bridge: the Ask card
+  // imports this file and has only window.askCard.
+  reminders: window.meetingRecorder?.platform === "win32" ? "Microsoft To Do" : "Reminders" }
 
 /** Where action items can go right now, and what's already been sent. */
 export function useIntegrations() {

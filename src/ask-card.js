@@ -23,6 +23,9 @@ class AskCard extends EventEmitter {
     this.state = {};
     this.height = 200;
     this.anchor = null;
+    // Set once the page has drawn the card. A page that failed to start would show as an empty box
+    // with no close button, so the card is never shown until this is true.
+    this.mounted = false;
 
     ipcMain.on("ask-card:close", (event) => {
       if (this.#from(event)) this.hide();
@@ -46,6 +49,7 @@ class AskCard extends EventEmitter {
     });
     ipcMain.on("ask-card:resize", (event, height) => {
       if (!this.#from(event)) return;
+      this.mounted = true;
       this.height = Math.round(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Number(height) || MIN_HEIGHT)));
       if (this.visible) this.#position();
     });
@@ -88,6 +92,13 @@ class AskCard extends EventEmitter {
     this.window.on("closed", () => {
       this.window = null;
       this.visible = false;
+      this.mounted = false;
+    });
+    this.window.webContents.on("render-process-gone", (_event, details) => {
+      console.error("[ask-card] page stopped:", details.reason);
+      this.mounted = false;
+      this.hide();
+      this.window?.destroy();
     });
     this.ready = this.window.loadFile(path.join(__dirname, "..", "renderer", "dist", "ask-card.html"));
     return this.ready;
@@ -107,12 +118,22 @@ class AskCard extends EventEmitter {
 
   async show(state) {
     await this.#ensureWindow();
+    // The page reports its size as soon as it draws; give a slow start a moment, then stay hidden.
+    for (let waited = 0; !this.mounted && waited < 1500; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (!this.mounted) {
+      console.error("[ask-card] the card page didn't start; not showing it");
+      this.window?.destroy();
+      // Callers mark Ember busy right after show(); release that once they have.
+      setTimeout(() => this.emit("closed"), 0);
+      return false;
+    }
     this.anchor = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     this.state = { ...state, meetings: await this.getMeetings().catch(() => []) };
     this.window.webContents.send("ask-card:state", this.state);
     this.#position();
     this.window.showInactive();
     this.visible = true;
+    return true;
   }
 
   update(change) {

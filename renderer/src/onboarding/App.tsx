@@ -212,7 +212,7 @@ function NameStep({ name, setName }: { name: string; setName: (value: string) =>
   )
 }
 
-const WINDOWS = window.meetingRecorder.platform === "win32"
+const WINDOWS = window.meetingRecorder?.platform === "win32"
 
 const PERMISSION_ROWS: { kind: keyof OnboardingPermissions; title: string; need: string; why: string }[] = [
   { kind: "microphone", title: "Microphone", need: "Required", why: "To hear you." },
