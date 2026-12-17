@@ -1192,7 +1192,8 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     const paths = await allocateMeetingPaths(settings.notesDir, startedAt);
     const stream = fs.createWriteStream(paths.audioPath, { flags: "wx", mode: 0o600 });
     await waitForStreamOpen(stream);
-    // Your microphone and the system audio, each in its own file beside the mix (optional). Not for
+    // Your microphone and the system audio, each in its own file beside the mix (optional), on
+    // Windows and macOS alike by design (see meeting-tracks.js). Not for
     // in-person meetings: the whole room is on the microphone, so the mix is transcribed instead.
     const trackStreams = inPerson ? {} : await openTrackStreams(paths.audioPath);
     if (inPerson) origin = "in-person";

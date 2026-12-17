@@ -2,6 +2,11 @@
 // available) and <stem>.them.webm (system audio), saved beside the mixed <stem>.webm. After a call
 // each is transcribed on its own, so every line is known to be you or the other side, then merged
 // by time.
+//
+// Intentionally cross-platform: macOS meetings get the separate tracks too (the same person uses
+// both machines). Nothing else changes on macOS: per-app call audio (process loopback) is
+// Windows-only, the Me track there is the same raw microphone as before, and without both track
+// files the transcript is the mixed recording's, in its previous (unlabelled) format.
 
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
