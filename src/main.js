@@ -118,6 +118,7 @@ const { segmentSpeaker, ZoomAccessibilityObserver } = require("./zoom-accessibil
 const { ZoomAutoRecordingController } = require("./zoom-auto-recording");
 const { CallTracker } = require("./call-detection");
 const { ProcessLoopbackCapture, selectLoopbackTargets } = require("./process-loopback");
+const { SystemAudioSession } = require("./system-audio-session");
 const { SegmentQueue } = require("./segment-queue");
 const { TrayIcon } = require("./tray-icon");
 const { Updater } = require("./updater");
@@ -1274,6 +1275,7 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     return true;
   } catch (error) {
     if (capturing) await sendRecorderCommand("stop").catch(() => {});
+    systemAudio.stop();
     if (recording?.stream) recording.stream.destroy();
     if (recording?.audioPath) await fsp.rm(recording.audioPath, { force: true });
     await discardTrackStreams(recording?.trackStreams).catch(() => {});
@@ -1323,7 +1325,7 @@ async function stopRecording({ reason = "manual" } = {}) {
 
   recording.screenWatcher?.stop();
   try {
-    await sendRecorderCommand("stop");
+    await sendRecorderCommand("stop").finally(() => systemAudio.stop());
     await recording.segmentQueue.idle();
     await releaseLiveTranscriber();
     await closeStream(recording.stream);
@@ -1972,37 +1974,25 @@ ipcMain.handle("recording:append-chunk", async (_event, chunk) => {
 // the detected call app. Frames go back over IPC; a fallback mid-call (silence while the app plays,
 // or the helper failing) tells the recorder to switch to the default-device loopback.
 let latestAudioApps = [];
-let systemAudioCapture = null;
+const systemAudio = new SystemAudioSession({
+  createCapture: (handlers) => new ProcessLoopbackCapture({ binaryPath: hotkeyHelperPath(app), ...handlers }),
+});
 ipcMain.handle("system-audio:start", async (event) => {
-  systemAudioCapture?.stop();
-  systemAudioCapture = null;
+  systemAudio.stop();
   if (process.platform !== "win32") return { mode: "default", reason: "platform" };
   const target = selectLoopbackTargets(latestAudioApps, callState);
   if (!target) {
     console.log("No call app audio to target; recording the default device");
     return { mode: "default", reason: "no-target" };
   }
-  const sender = event.sender;
-  const capture = new ProcessLoopbackCapture({
-    binaryPath: hotkeyHelperPath(app),
-    onFrame: (samples) => {
-      if (!sender.isDestroyed()) sender.send("system-audio:pcm", Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength));
-    },
-    onFallback: (result) => {
-      if (systemAudioCapture === capture) systemAudioCapture = null;
-      if (!sender.isDestroyed()) sender.send("system-audio:fallback", { reason: result.reason, message: result.message });
-    },
-  });
-  systemAudioCapture = capture;
-  sender.once("destroyed", () => capture.stop());
-  const result = await capture.start(target);
-  if (result.mode !== "process" && systemAudioCapture === capture) systemAudioCapture = null;
-  return result;
+  return systemAudio.start(event.sender, target);
 });
 
+// The recorder is listening for a fallback: one that fired while it was still starting is sent now.
+ipcMain.on("system-audio:ready", (event) => systemAudio.ready(event.sender));
+
 ipcMain.handle("system-audio:stop", () => {
-  systemAudioCapture?.stop();
-  systemAudioCapture = null;
+  systemAudio.stop();
   return true;
 });
 
@@ -5472,7 +5462,7 @@ app.whenReady().then(async () => {
         publishZoomState();
       }
       zoomAutoRecording.updateCallState(call);
-      systemAudioCapture?.updateApps(apps);
+      systemAudio.updateApps(apps);
       zoomAutoRecording.updateZoomAudio(apps.some((item) => (item.bundleId === "us.zoom.xos" || item.bundleId === "windows:zoom") && (item.input || item.output)));
       // A call noticed after recording started still gets its screen watched.
       if (currentRecording) startScreenWatcher(currentRecording);

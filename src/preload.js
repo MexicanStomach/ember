@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
   // Per-app call audio (Windows process loopback); see openSystemStream() in the recorder.
   startSystemAudio: () => ipcRenderer.invoke("system-audio:start"),
   stopSystemAudio: () => ipcRenderer.invoke("system-audio:stop"),
+  systemAudioReady: () => ipcRenderer.send("system-audio:ready"),
   onSystemAudioPcm: (handler) => {
     const listener = (_event, bytes) => handler(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     ipcRenderer.on("system-audio:pcm", listener);
