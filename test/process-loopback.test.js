@@ -40,6 +40,24 @@ test("skips garbage before a frame and keeps a partial magic for the next chunk"
   assert.deepEqual(frames.map((item) => [...item]), [[0.5]]);
 });
 
+test("a corrupted sample count is treated as desync: the parser rescans for the next magic", () => {
+  const parser = new LoopbackFrameParser({ maxSamples: 96000 });
+  const corrupt = frame([0.1, 0.2]);
+  corrupt.writeUInt32LE(0x7fffffff, 4); // a count no real frame has: would stall the parser forever
+  const frames = parser.push(Buffer.concat([corrupt, frame([0.5, -0.5]), frame([0.25])]));
+  assert.deepEqual(frames.map((item) => [...item]), [[0.5, -0.5], [0.25]]);
+
+  // Just over 2 s at 48 kHz is desync too; exactly the maximum is accepted.
+  const over = new LoopbackFrameParser({ maxSamples: 96000 });
+  const header = Buffer.alloc(8);
+  header.write("EMLP", 0, "ascii");
+  header.writeUInt32LE(96001, 4);
+  assert.deepEqual(over.push(Buffer.concat([header, frame([0.75])])).map((item) => [...item]), [[0.75]]);
+  const max = new LoopbackFrameParser({ maxSamples: 4 });
+  assert.deepEqual(max.push(frame([1, 2, 3, 4])).map((item) => item.length), [4]);
+  assert.deepEqual(max.push(Buffer.concat([frame([1, 2, 3, 4, 5]), frame([6])])).map((item) => [...item]), [[6]]);
+});
+
 test("targets the session-owning pids of the detected call app", () => {
   const apps = [
     { bundleId: "windows:chrome", name: "chrome", input: true, output: true, titles: ["Meet - abc-defg-hij - Google Chrome"], pids: [8120, 9004], inputPids: [9004], peak: 0.2 },

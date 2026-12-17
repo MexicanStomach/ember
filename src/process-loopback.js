@@ -13,10 +13,19 @@ const SILENT_FALLBACK_MS = 8000;
 const SILENT_MESSAGE = "process loopback silent; using default device";
 
 // Splits the helper's stdout into frames: "EMLP", uint32 LE sample count, float32 LE samples.
-// Chunks may split anywhere, including inside the header.
+// Chunks may split anywhere, including inside the header. A count above maxSamples (2 s of audio
+// at the capture rate; the helper sends ~10 ms frames) means the stream is out of step, so the
+// parser rescans for the next magic instead of waiting for gigabytes that will never come.
 class LoopbackFrameParser {
-  constructor() {
+  constructor({ maxSamples = 2 * 48000 } = {}) {
     this.buffer = Buffer.alloc(0);
+    this.maxSamples = maxSamples;
+  }
+
+  #resync() {
+    // Skip to the next magic (or keep the last 3 bytes, which may start one).
+    const next = this.buffer.indexOf(MAGIC, 1);
+    this.buffer = next === -1 ? this.buffer.subarray(Math.max(0, this.buffer.length - 3)) : this.buffer.subarray(next);
   }
 
   push(chunk) {
@@ -25,12 +34,14 @@ class LoopbackFrameParser {
     for (;;) {
       if (this.buffer.length < 8) break;
       if (!this.buffer.subarray(0, 4).equals(MAGIC)) {
-        // Out of step: skip to the next magic (or keep the last 3 bytes, which may start one).
-        const next = this.buffer.indexOf(MAGIC, 1);
-        this.buffer = next === -1 ? this.buffer.subarray(Math.max(0, this.buffer.length - 3)) : this.buffer.subarray(next);
+        this.#resync();
         continue;
       }
       const count = this.buffer.readUInt32LE(4);
+      if (count > this.maxSamples) {
+        this.#resync();
+        continue;
+      }
       const end = 8 + count * 4;
       if (this.buffer.length < end) break;
       const samples = new Float32Array(count);
@@ -158,7 +169,7 @@ class ProcessLoopbackCapture {
     }
     if (!target?.pids?.length) return { mode: "default", reason: "no-target" };
     this.target = target;
-    const parser = new LoopbackFrameParser();
+    const parser = new LoopbackFrameParser({ maxSamples: 2 * this.rate });
     let stderr = "";
     let child;
     try {
