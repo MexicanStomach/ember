@@ -4,6 +4,19 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
   platform: process.platform,
   appendChunk: (chunk) => ipcRenderer.invoke("recording:append-chunk", chunk),
   appendLivePcm: (chunk) => ipcRenderer.invoke("transcription:append-pcm", chunk),
+  // Per-app call audio (Windows process loopback); see openSystemStream() in the recorder.
+  startSystemAudio: () => ipcRenderer.invoke("system-audio:start"),
+  stopSystemAudio: () => ipcRenderer.invoke("system-audio:stop"),
+  onSystemAudioPcm: (handler) => {
+    const listener = (_event, bytes) => handler(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    ipcRenderer.on("system-audio:pcm", listener);
+    return () => ipcRenderer.removeListener("system-audio:pcm", listener);
+  },
+  onSystemAudioFallback: (handler) => {
+    const listener = (_event, result) => handler(result);
+    ipcRenderer.on("system-audio:fallback", listener);
+    return () => ipcRenderer.removeListener("system-audio:fallback", listener);
+  },
   startAppRecording: (options) => ipcRenderer.invoke("app:start-recording", options),
   stopAppRecording: () => ipcRenderer.invoke("app:stop-recording"),
   hideControls: () => ipcRenderer.invoke("app:hide-controls"),
