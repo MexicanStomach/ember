@@ -93,10 +93,32 @@ On this PC (Windows 11) the portable build launched to onboarding with the hotke
 - [ ] Transcribe a video file with word timings, then do a bulk import of several videos.
 - [ ] Zoom keeps the audio device busy after a call. The recording should continue.
 
-## Known limits (deferred)
+## Round 4 (2026-12-17): per-app call audio, separate tracks, other devices' recordings
 
-- **Saved meeting audio is one mixed track.** "Me / Them" comes from the two live streams. Per-process loopback, which would capture only the call app's audio, isn't built.
-- **Loopback records the default output device.** If the call plays through a "Default Communications" device that isn't the default, the other side may be missed.
-- **Typing into elevated apps needs a signed `uiAccess` build.** For personal use, Ember copies the text and tells you to press Ctrl+V instead.
-- **Other devices' screen recordings aren't listed yet.** Their files are in `Ember/Recordings/`.
+CI and this PC proved:
+
+- Process loopback captures only the target app's audio. A tone from a child process measured RMS 0.073; an unrelated process measured exactly 0.
+- The per-track Whisper path labels and orders lines (you, then Remote speaker), tested on synthetic clips.
+- The path guards for remote recordings reject traversal and junctions that point outside the sync folder.
+
+Still to check on real calls:
+
+- [ ] Zoom call: the log shows process loopback targeting Zoom. Play music on the PC during the call; it should not end up in the recording.
+- [ ] New Teams call: if Teams' audio comes back silent, the log shows "process loopback silent; using default device" within about 8 s and the recording continues.
+- [ ] Meet in Chrome: the browser's audio is captured. Other Chrome tabs playing sound will be captured too.
+- [ ] The other person stays silent for 20 s or more: there should be no fallback.
+- [ ] After a call, `<stem>.me.webm` and `<stem>.them.webm` sit next to the meeting. The post-call transcript labels you and them, without your lines duplicated when using speakers.
+- [ ] In-person meeting: no track files are created, and the transcript is unlabelled as before.
+- [ ] Mac meeting from the Mac build: track files are created and the transcript is labelled.
+- [ ] Recordings page on the second machine: "From other devices" lists the first machine's synced recordings. Play works, and Add to this device copies the recording.
+
+## Known limits
+
+- **Typing into elevated (admin) windows.** Ember copies the text and asks you to press Ctrl+V. Windows blocks synthetic input from a normal app into elevated windows (UIPI), and the only workarounds are:
+  - a `uiAccess` build signed by a certificate your PC trusts as a root;
+  - an always-elevated helper.
+
+  Both would let any program on your account type into admin windows, which is a privilege-escalation hole. That's why neither is shipped.
+- **Browser meetings capture the whole browser's audio,** because Chrome and Edge play every tab from one audio process.
+- **A call that starts after recording has begun** stays on the default device for that meeting.
 - **Cohere Transcribe 2 (MLX) is Mac-only** and isn't in this build.
