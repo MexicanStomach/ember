@@ -33,7 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { plainWebcam } from "@/editor/model"
 import { webcamRect } from "@/editor/render"
 import { squirclePath, type Layout } from "@/editor/scene"
-import type { RecordingDetail, RecordingFolder, RecordingSummary } from "@/types/bridge"
+import type { RecordingDetail, RecordingFolder, RecordingImport, RecordingSummary, TranscriptFormat } from "@/types/bridge"
 
 import { EditorPage } from "@/editor/Editor"
 
@@ -183,7 +183,8 @@ function RecordingList({ onOpen, shortcut }: { onOpen: (id: string) => void; sho
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [folderDialog, setFolderDialog] = useState<{ id: string | null; name: string; color: string } | null>(null)
-  const [importing, setImporting] = useState(false)
+  const [importing, setImporting] = useState<{ done: number; total: number } | null>(null)
+  const [notice, setNotice] = useState<{ text: string; error: boolean; show?: string | null } | null>(null)
 
   const loadFolders = useCallback(() => void window.meetingRecorder.recordingFolders().then(setFolders), [])
   useEffect(() => {
@@ -212,30 +213,98 @@ function RecordingList({ onOpen, shortcut }: { onOpen: (id: string) => void; sho
       else next.add(id)
       return next
     })
-  const importVideo = async () => {
-    setImporting(true)
+  // One video opens straight away; several come in one after another and are transcribed in turn.
+  const bringIn = async (work: () => Promise<RecordingImport | null>) => {
+    setImporting({ done: 0, total: 0 })
+    setNotice(null)
     try {
-      const id = await window.meetingRecorder.importRecording()
-      if (id) onOpen(id)
+      const result = await work()
+      if (!result) return
+      if (result.ids.length === 1 && !result.failed.length) return onOpen(result.ids[0])
+      const failed = result.failed.length ? ` Couldn't open ${result.failed.map((item) => item.name).join(", ")}.` : ""
+      setNotice({
+        text: result.ids.length ? `${result.ids.length} videos in. They're transcribed one after another; each shows its transcript when it's ready.${failed}` : failed.trim(),
+        error: !result.ids.length,
+      })
+    } catch (caught) {
+      setNotice({ text: caught instanceof Error ? caught.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Couldn't open those.", error: true })
     } finally {
-      setImporting(false)
+      setImporting(null)
+    }
+  }
+  useEffect(() => window.meetingRecorder.onRecordingImportProgress((progress) => setImporting((current) => (current ? progress : current))), [])
+  const importVideo = () => void bringIn(() => window.meetingRecorder.importRecording())
+  const [dropping, setDropping] = useState(false)
+  const hasFiles = (event: React.DragEvent) => event.dataTransfer.types.includes("Files")
+  const dropTarget = {
+    onDragOver: (event: React.DragEvent) => {
+      if (!hasFiles(event) || importing) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = "copy"
+      setDropping(true)
+    },
+    onDragLeave: (event: React.DragEvent) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false)
+    },
+    onDrop: (event: React.DragEvent) => {
+      if (!hasFiles(event) || importing) return
+      event.preventDefault()
+      setDropping(false)
+      const files = [...event.dataTransfer.files]
+      void bringIn(() => window.meetingRecorder.importRecordingFiles(files))
+    },
+  }
+  const [savingTranscripts, setSavingTranscripts] = useState(false)
+  const saveTranscripts = async (format: TranscriptFormat) => {
+    setSavingTranscripts(true)
+    setNotice(null)
+    try {
+      const result = await window.meetingRecorder.exportRecordingTranscripts([...selected], format)
+      if (!result) return
+      const skipped = result.skipped.length ? ` ${result.skipped.length} had no transcript yet: ${result.skipped.join(", ")}.` : ""
+      setNotice({ text: `Saved ${result.saved} transcript${result.saved === 1 ? "" : "s"}.${skipped}`, error: false, show: result.first })
+      setSelected(new Set())
+    } catch (caught) {
+      setNotice({ text: caught instanceof Error ? caught.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Couldn't save them.", error: true })
+    } finally {
+      setSavingTranscripts(false)
     }
   }
 
   return (
     <Page>
+      <div {...dropTarget} className="relative flex min-h-[calc(100vh-140px)] flex-col gap-8">
+      {dropping ? (
+        <div className="pointer-events-none absolute -inset-4 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed border-ember/70 bg-background/85">
+          <p className="text-[15px] font-medium">Drop videos to transcribe them</p>
+        </div>
+      ) : null}
       <PageHeader
         title="Recordings"
         subtitle="Your screen, camera and voice, transcribed on this computer and written up with a title, summary and chapters."
         actions={
           <>
-            <Button variant="pill" className="h-10 px-4 text-[14px]" disabled={importing} onClick={() => void importVideo()}>
-              {importing ? <Spinner /> : null} Open video…
+            <Button variant="pill" className="h-10 px-4 text-[14px]" disabled={Boolean(importing)} onClick={importVideo}>
+              {importing ? <Spinner /> : null}
+              {importing && importing.total > 1 ? `Bringing in ${Math.min(importing.done + 1, importing.total)} of ${importing.total}…` : "Open videos…"}
             </Button>
             <NewRecordingButton shortcut={shortcut} />
           </>
         }
       />
+      {notice ? (
+        <div className={cn("flex items-center gap-3 rounded-xl border px-4 py-2.5 text-[13.5px]", notice.error ? "border-rec/40 text-rec" : "border-border text-muted-foreground")}>
+          <span className="flex-1">{notice.text}</span>
+          {notice.show ? (
+            <button type="button" className="text-ember hover:underline" onClick={() => void window.meetingRecorder.showExportedFile(notice.show!)}>
+              Show in Finder
+            </button>
+          ) : null}
+          <button type="button" className="text-faint hover:text-foreground" onClick={() => setNotice(null)}>
+            Dismiss
+          </button>
+        </div>
+      ) : null}
       {empty ? (
         <Card className="flex flex-col items-center gap-4 px-8 py-16 text-center">
           <IconTile icon={Video01Icon} className="size-14 rounded-2xl" tint="var(--ember)" />
@@ -243,7 +312,7 @@ function RecordingList({ onOpen, shortcut }: { onOpen: (id: string) => void; sho
             <h2 className="text-[19px] font-semibold tracking-[-0.02em]">Record your screen</h2>
             <p className="text-[14.5px] text-muted-foreground">
               Show something instead of writing it down. Pick the whole screen, a window or an area, with your camera in a bubble and your microphone. It stays on
-              your computer. Or open any video to edit it.
+              your computer. Or drop in any videos to transcribe and edit them.
             </p>
           </div>
           <NewRecordingButton shortcut={shortcut} />
@@ -301,6 +370,21 @@ function RecordingList({ onOpen, shortcut }: { onOpen: (id: string) => void; sho
                   {folders.map((item) => (
                     <DropdownMenuItem key={item.id} onSelect={() => void window.meetingRecorder.setRecordingFolder([...selected], item.id).then(() => setSelected(new Set()))}>
                       <span className="size-2 rounded-full" style={{ background: item.color }} /> {item.name}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="sm" disabled={savingTranscripts}>
+                    {savingTranscripts ? <Spinner /> : null} Save transcripts
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent className="min-w-[210px]">
+                  {TRANSCRIPT_FORMATS.map((format) => (
+                    <DropdownMenuItem key={format.id} onSelect={() => void saveTranscripts(format.id)} className="flex flex-col items-start gap-0">
+                      <span>{format.label}</span>
+                      {format.hint ? <span className="text-[11.5px] text-faint">{format.hint}</span> : null}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -406,6 +490,7 @@ function RecordingList({ onOpen, shortcut }: { onOpen: (id: string) => void; sho
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      </div>
     </Page>
   )
 }
@@ -519,6 +604,67 @@ function RecordingCard({
         </p>
         {item.summary ? <p className="line-clamp-2 text-[13.5px] text-muted-foreground">{item.summary}</p> : null}
       </button>
+    </div>
+  )
+}
+
+const TRANSCRIPT_FORMATS = [
+  { id: "json", label: "Word timings (JSON)", hint: "Every word, start and end" },
+  { id: "words", label: "Word list", hint: "Compact, for AI editors" },
+  { id: "srt", label: "Subtitles (SRT)", hint: "" },
+  { id: "vtt", label: "Subtitles (VTT)", hint: "" },
+  { id: "txt", label: "Plain text", hint: "With times" },
+] as const
+
+/** Saves the transcript with every word timed, for editing the video in another tool or with an AI. */
+function TranscriptExport({ id }: { id: string }) {
+  const [state, setState] = useState<{ busy: boolean; progress: number | null; saved: string | null; error: string | null }>({ busy: false, progress: null, saved: null, error: null })
+  useEffect(
+    () => window.meetingRecorder.onRecordingWordsProgress((event) => event.id === id && setState((current) => (current.busy ? { ...current, progress: event.value } : current))),
+    [id],
+  )
+  const save = async (format: (typeof TRANSCRIPT_FORMATS)[number]["id"]) => {
+    setState({ busy: true, progress: null, saved: null, error: null })
+    try {
+      const result = await window.meetingRecorder.exportRecordingTranscript(id, format)
+      setState({ busy: false, progress: null, saved: result?.path || null, error: null })
+    } catch (caught) {
+      setState({ busy: false, progress: null, saved: null, error: caught instanceof Error ? caught.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Couldn't save it." })
+    }
+  }
+  if (state.busy) {
+    return (
+      <span className="flex items-center gap-1.5 text-[12.5px] text-faint">
+        <Spinner className="size-3" /> {state.progress !== null ? `Timing words ${Math.round(state.progress * 100)}%` : "Saving…"}
+      </span>
+    )
+  }
+  return (
+    <div className="flex items-center gap-3">
+      {state.saved ? (
+        <button type="button" className="text-[12.5px] text-ember hover:underline" onClick={() => void window.meetingRecorder.showExportedFile(state.saved!)}>
+          Saved. Show
+        </button>
+      ) : state.error ? (
+        <span className="max-w-[220px] truncate text-[12.5px] text-rec" title={state.error}>
+          {state.error}
+        </span>
+      ) : null}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" className="flex items-center gap-1 text-[12.5px] text-faint hover:text-foreground">
+            Save transcript <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5" strokeWidth={1.8} />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-[210px]">
+          {TRANSCRIPT_FORMATS.map((format) => (
+            <DropdownMenuItem key={format.id} onSelect={() => void save(format.id)} className="flex flex-col items-start gap-0">
+              <span>{format.label}</span>
+              {format.hint ? <span className="text-[11.5px] text-faint">{format.hint}</span> : null}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   )
 }
@@ -791,11 +937,14 @@ function RecordingView({ id, onBack, onEdit, aiReady, shareFirst = false }: { id
         <Card className="flex max-h-[calc(100vh-150px)] min-h-[240px] flex-col xl:sticky xl:top-6">
           <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
             <h2 className="text-[14px] font-medium">Transcript</h2>
-            {item.status === "ready" && item.transcript.length && aiReady ? (
-              <button type="button" className="text-[12.5px] text-faint hover:text-foreground" onClick={() => void window.meetingRecorder.retryRecording(id)}>
-                Write up again
-              </button>
-            ) : null}
+            <div className="flex items-center gap-4">
+              {item.status === "ready" && item.transcript.length && aiReady ? (
+                <button type="button" className="text-[12.5px] text-faint hover:text-foreground" onClick={() => void window.meetingRecorder.retryRecording(id)}>
+                  Write up again
+                </button>
+              ) : null}
+              {item.transcript.length ? <TranscriptExport id={id} /> : null}
+            </div>
           </div>
           <div ref={transcriptBox} className="min-h-0 flex-1 overflow-y-auto p-2">
             {item.transcript.length ? (

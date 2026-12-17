@@ -68,7 +68,9 @@ const { styleFor } = require("./dictation-style");
 const { HotkeyHelper, hotkeyHelperPath, hotkeyLabel, normalizeHotkey } = require("./hotkey");
 const { transcribeLocally } = require("./transcription");
 const { NotionSync } = require("./notion-sync");
-const { aiCatalogForPlatform, AI_MODELS_DIR, ModelManager, SUPPORT_DIR, catalogForPlatform, catalogTargetPath, downloadVerified } = require("./model-manager");
+const { aiCatalogForPlatform, AI_MODELS_DIR, MODELS_DIR, ModelManager, SUPPORT_DIR, catalogForPlatform, catalogTargetPath, downloadVerified } = require("./model-manager");
+const { findParakeet, readWav, timeLines } = require("./word-timing");
+const { FORMATS: TRANSCRIPT_FORMATS, formatTranscript, segmentWords } = require("./media-transcribe");
 const { LocalAI } = require("./local-ai");
 const AI_CATALOG = aiCatalogForPlatform();
 const { windowsAiRuntimePath, windowsAiServer } = require("./windows-ai");
@@ -3822,15 +3824,40 @@ ipcMain.handle("recordings:open-folder", async () => {
   await fsp.mkdir(recordings.dir, { recursive: true });
   await shell.openPath(recordings.dir);
 });
-// Any video, brought in as a recording to edit, transcribe and share.
-ipcMain.handle("recordings:import", async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(recorderWindow, {
-    properties: ["openFile"],
-    filters: [{ name: "Videos", extensions: ["mp4", "mov", "m4v", "webm", "mkv", "avi"] }],
+// Videos, brought in as recordings to edit, transcribe and share: picked (one or many) or dropped on the page.
+const VIDEO_TYPES = ["mp4", "mov", "m4v", "webm", "mkv", "avi"];
+ipcMain.handle("recordings:import", async (event) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender) || recorderWindow, {
+    properties: ["openFile", "multiSelections"],
+    filters: [{ name: "Videos", extensions: VIDEO_TYPES }],
   });
-  if (canceled || !filePaths[0]) return null;
-  return importVideo(filePaths[0]);
+  if (canceled || !filePaths.length) return null;
+  return importVideos(filePaths, event.sender);
 });
+ipcMain.handle("recordings:import-files", async (event, files) => {
+  const paths = (Array.isArray(files) ? files : [])
+    .map(String)
+    .filter((file) => path.isAbsolute(file) && VIDEO_TYPES.includes(path.extname(file).slice(1).toLowerCase()) && fs.existsSync(file));
+  if (!paths.length) throw new Error("Those aren't videos Ember can open. Try MP4, MOV, M4V, WebM, MKV or AVI.");
+  return importVideos(paths, event.sender);
+});
+
+/** Brings videos in one at a time; each is transcribed in turn once it's in. */
+async function importVideos(files, sender) {
+  const ids = [];
+  const failed = [];
+  const progress = (done) => !sender.isDestroyed() && sender.send("recordings:import-progress", { done, total: files.length });
+  progress(0);
+  for (const [index, file] of files.entries()) {
+    try {
+      ids.push(await importVideo(file));
+    } catch (error) {
+      failed.push({ name: path.basename(file), error: error.message });
+    }
+    progress(index + 1);
+  }
+  return { ids, failed };
+}
 
 /** Brings any video in as a recording to edit, transcribe and share. */
 async function importVideo(source) {
@@ -4560,6 +4587,142 @@ ipcMain.handle("editor:pick", async (_event, kind) => {
   return { name: path.basename(source), url: `ember-media://asset/${name}/file`, kind };
 });
 
+// The recording's sound level every 10 ms (loudest sample and RMS), for the editor's waveform: worked out once and kept.
+ipcMain.handle("editor:levels", async (_event, target) => {
+  const recording = /^ember-media:\/\/recording\/([\w-]+)\/(video|camera)$/.exec(String(target || ""));
+  if (!recording || !recordings.get(recording[1])) return null;
+  const file = recordings.file(recording[1], recording[2]);
+  const cache = path.join(recordings.folder(recording[1]), `${recording[2]}.levels.json`);
+  if (!fs.existsSync(file)) return null;
+  const cached = await readJson(cache);
+  if (cached?.rate) return cached;
+  const output = await new Promise((resolve) =>
+    execRecordHelper(["levels", "--source", file, "--rate", "100"], { maxBuffer: 64e6, timeout: 300000 }, (error, stdout) => resolve(error ? "" : stdout)),
+  );
+  try {
+    const levels = JSON.parse(output);
+    if (!levels?.rate) return null;
+    await fsp.writeFile(cache, JSON.stringify(levels)).catch(() => {});
+    return levels;
+  } catch {
+    return null;
+  }
+});
+
+/* Editing by the transcript: every word timed (Parakeet when it's on this computer, otherwise laid over the speech). */
+
+const wordTimingJobs = new Map();
+
+/** The Parakeet that times words, and whether Ember's own can be downloaded for it. */
+function wordModel() {
+  const folder = findParakeet(MODELS_DIR);
+  return { available: Boolean(folder), installing: Boolean(modelListState()?.catalog?.find((entry) => entry.id === "parakeet-tdt-0.6b-v3")?.progress) };
+}
+ipcMain.handle("recordings:word-model", async () => wordModel());
+ipcMain.handle("recordings:word-model-install", async () => {
+  modelManager.install("parakeet-tdt-0.6b-v3").catch((error) => console.error("Parakeet install failed:", error));
+  return true;
+});
+
+/** Every word of a recording's transcript timed, worked out once (Parakeet when it's here) and kept. */
+async function recordingWords(id, { force = false, onProgress = () => {} } = {}) {
+  const item = recordings.get(id);
+  if (!item) throw new Error("Unknown recording.");
+  const lines = item.transcript || [];
+  if (!lines.length) return { lines: [], timing: null };
+  if (!force && item.wordTiming && lines.every((line) => Array.isArray(line.words))) return { lines, timing: item.wordTiming };
+  if (!wordTimingJobs.has(id)) {
+    const job = (async () => {
+      const wav = path.join(recordings.folder(id), "words.wav");
+      const made = await new Promise((resolve) =>
+        execRecordHelper(["wav", "--source", recordings.file(id, "video"), "--out", wav], { timeout: 600000 }, (error) => resolve(!error)),
+      );
+      if (!made) throw new Error("Couldn't read this recording's sound.");
+      const samples = readWav(wav);
+      await fsp.rm(wav, { force: true });
+      const folder = findParakeet(MODELS_DIR);
+      const transcriber = folder ? new LiveParakeetTranscriber({ app, modelPath: folder }) : null;
+      try {
+        if (transcriber) await transcriber.start();
+        const result = await timeLines(samples, lines, { transcriber, onProgress: (value) => onProgress(value) });
+        await recordings.update(id, { transcript: result.lines, wordTiming: result.timing });
+        return result;
+      } finally {
+        await transcriber?.stop().catch(() => {});
+      }
+    })();
+    wordTimingJobs.set(id, job);
+    job.finally(() => wordTimingJobs.delete(id)).catch(() => {});
+  }
+  return wordTimingJobs.get(id);
+}
+
+ipcMain.handle("recordings:words", async (event, id, { force = false } = {}) => {
+  const progress = (value) => !event.sender.isDestroyed() && event.sender.send("recordings:words-progress", { id, value });
+  const result = await recordingWords(id, { force, onProgress: progress });
+  return { ...result, model: wordModel() };
+});
+
+// The transcript with every word timed, saved as JSON, a compact word list, subtitles or plain text, for editing
+// the video elsewhere (an AI editor reads the words and their times instead of transcribing the video again).
+ipcMain.handle("recordings:export-transcript", async (event, id, format = "json") => {
+  if (!TRANSCRIPT_FORMATS[format]) throw new Error("Unknown format.");
+  const item = recordings.get(id);
+  if (!item?.transcript?.length) throw new Error("This recording has no transcript yet.");
+  const name = (item.title || "Recording").replace(/[/:\\*?"<>|]/g, "-").slice(0, 80);
+  const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender) || recorderWindow, {
+    defaultPath: path.join(app.getPath("downloads"), `${name}.${TRANSCRIPT_FORMATS[format].ext}`),
+  });
+  if (canceled || !filePath) return null;
+  const progress = (value) => !event.sender.isDestroyed() && event.sender.send("recordings:words-progress", { id, value });
+  const { lines, timing } = await recordingWords(id, { onProgress: progress });
+  const words = lines.flatMap((line) => line.words || []);
+  const text = formatTranscript(
+    { source: `${name}.mp4`, duration: item.duration, model: timing === "parakeet" ? path.basename(findParakeet(MODELS_DIR) || "parakeet") : "aligned", segments: segmentWords(words) },
+    format,
+  );
+  await fsp.writeFile(filePath, text, "utf8");
+  return { path: filePath, words: words.length, timing };
+});
+
+// Many recordings' transcripts at once, into a folder you pick, one file each.
+ipcMain.handle("recordings:export-transcripts", async (event, ids, format = "json") => {
+  if (!TRANSCRIPT_FORMATS[format]) throw new Error("Unknown format.");
+  const wanted = (Array.isArray(ids) ? ids : []).filter((id) => recordings.get(id));
+  if (!wanted.length) return null;
+  const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender) || recorderWindow, {
+    title: "Save the transcripts in…",
+    buttonLabel: "Save here",
+    defaultPath: app.getPath("downloads"),
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (canceled || !filePaths[0]) return null;
+  const saved = [];
+  const skipped = [];
+  const used = new Set();
+  for (const [index, id] of wanted.entries()) {
+    const item = recordings.get(id);
+    const title = (item.title || "Recording").replace(/[/:\\*?"<>|]/g, "-").slice(0, 80);
+    if (!item.transcript?.length) {
+      skipped.push(title);
+      continue;
+    }
+    if (!event.sender.isDestroyed()) event.sender.send("recordings:export-transcripts-progress", { done: index, total: wanted.length });
+    const { lines, timing } = await recordingWords(id);
+    const words = lines.flatMap((line) => line.words || []);
+    let name = `${title}.${TRANSCRIPT_FORMATS[format].ext}`;
+    for (let copy = 2; used.has(name.toLowerCase()); copy += 1) name = `${title} ${copy}.${TRANSCRIPT_FORMATS[format].ext}`;
+    used.add(name.toLowerCase());
+    const text = formatTranscript(
+      { source: `${title}.mp4`, duration: item.duration, model: timing === "parakeet" ? path.basename(findParakeet(MODELS_DIR) || "parakeet") : "aligned", segments: segmentWords(words) },
+      format,
+    );
+    await fsp.writeFile(path.join(filePaths[0], name), text, "utf8");
+    saved.push(name);
+  }
+  return { folder: filePaths[0], first: saved[0] ? path.join(filePaths[0], saved[0]) : null, saved: saved.length, skipped };
+});
+
 // A file's waveform (the recording, or audio you added), worked out once and kept.
 ipcMain.handle("editor:peaks", async (_event, target) => {
   let file = null;
@@ -4576,7 +4739,7 @@ ipcMain.handle("editor:peaks", async (_event, target) => {
   if (!file || !fs.existsSync(file)) return [];
   const cached = await readJson(cache);
   if (Array.isArray(cached)) return cached;
-  const output = await new Promise((resolve) => execRecordHelper(["peaks", "--source", file, "--fps", "4000"], { maxBuffer: 4e6, timeout: 120000 }, (error, stdout) => resolve(error ? "[]" : stdout)));
+  const output = await new Promise((resolve) => execRecordHelper(["peaks", "--source", file, "--count", "4000"], { maxBuffer: 4e6, timeout: 120000 }, (error, stdout) => resolve(error ? "[]" : stdout)));
   let peaks = [];
   try {
     peaks = JSON.parse(output);
@@ -4644,7 +4807,7 @@ ipcMain.handle("editor:save-defaults", async (_event, style) => {
 });
 
 ipcMain.handle("recordings:show-file", async (_event, file) => {
-  if (typeof file === "string" && file.endsWith(".mp4") && fs.existsSync(file)) shell.showItemInFolder(file);
+  if (typeof file === "string" && /\.(mp4|gif|json|txt|srt|vtt)$/i.test(file) && fs.existsSync(file)) shell.showItemInFolder(file);
 });
 ipcMain.handle("recordings:edit-discard", async (_event, id) => {
   if (!recordings.get(id)) return false;
@@ -4872,6 +5035,7 @@ app.whenReady().then(async () => {
         publishZoomState();
       }
       zoomAutoRecording.updateCallState(call);
+      zoomAutoRecording.updateZoomAudio(apps.some((item) => (item.bundleId === "us.zoom.xos" || item.bundleId === "windows:zoom") && (item.input || item.output)));
       // A call noticed after recording started still gets its screen watched.
       if (currentRecording) startScreenWatcher(currentRecording);
     },

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("meetingRecorder", {
   platform: process.platform,
@@ -187,6 +187,19 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
   recordingGet: (id) => ipcRenderer.invoke("recordings:get", id),
   newScreenRecording: () => ipcRenderer.invoke("recordings:new"),
   importRecording: () => ipcRenderer.invoke("recordings:import"),
+  // Dropped files carry no path in the page; the preload can read it.
+  importRecordingFiles: (files) => ipcRenderer.invoke("recordings:import-files", [...files].map((file) => webUtils.getPathForFile(file)).filter(Boolean)),
+  onRecordingImportProgress: (handler) => {
+    const listener = (_event, progress) => handler(progress);
+    ipcRenderer.on("recordings:import-progress", listener);
+    return () => ipcRenderer.removeListener("recordings:import-progress", listener);
+  },
+  exportRecordingTranscripts: (ids, format) => ipcRenderer.invoke("recordings:export-transcripts", ids, format),
+  onRecordingTranscriptsProgress: (handler) => {
+    const listener = (_event, progress) => handler(progress);
+    ipcRenderer.on("recordings:export-transcripts-progress", listener);
+    return () => ipcRenderer.removeListener("recordings:export-transcripts-progress", listener);
+  },
   openRecordingsFolder: () => ipcRenderer.invoke("recordings:open-folder"),
   recordingFolders: () => ipcRenderer.invoke("recordings:folders"),
   createRecordingFolder: (name, color) => ipcRenderer.invoke("recordings:folder-create", name, color),
@@ -209,6 +222,16 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
   editorFonts: () => ipcRenderer.invoke("editor:fonts"),
   editorAddFont: (link, name) => ipcRenderer.invoke("editor:add-font", link, name),
   editorPeaks: (url) => ipcRenderer.invoke("editor:peaks", url),
+  editorLevels: (url) => ipcRenderer.invoke("editor:levels", url),
+  recordingWords: (id, options) => ipcRenderer.invoke("recordings:words", id, options),
+  recordingWordModel: () => ipcRenderer.invoke("recordings:word-model"),
+  exportRecordingTranscript: (id, format) => ipcRenderer.invoke("recordings:export-transcript", id, format),
+  installWordModel: () => ipcRenderer.invoke("recordings:word-model-install"),
+  onRecordingWordsProgress: (handler) => {
+    const listener = (_event, progress) => handler(progress);
+    ipcRenderer.on("recordings:words-progress", listener);
+    return () => ipcRenderer.removeListener("recordings:words-progress", listener);
+  },
   editorSavePreset: (name, style) => ipcRenderer.invoke("editor:save-preset", name, style),
   editorDeletePreset: (id) => ipcRenderer.invoke("editor:delete-preset", id),
   editorSaveDefaults: (style) => ipcRenderer.invoke("editor:save-defaults", style),
