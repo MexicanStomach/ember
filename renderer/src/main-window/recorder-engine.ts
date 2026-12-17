@@ -557,7 +557,9 @@ async function startRecording({
       })
     })
     recorder.start(1000)
-    const trackSources = meetingTrackSources<AudioNode>({ inPerson, microphone: microphoneBus, system: systemSource })
+    // The live bus carries the echo-cancelled microphone on Windows (and the raw one when that's
+    // unavailable, or on macOS, where it is the same stream), so the Me track holds no call audio.
+    const trackSources = meetingTrackSources<AudioNode>({ inPerson, microphone: microphoneBus, liveMicrophone: liveMicrophoneBus, system: systemSource })
     if (trackSources) startTracks(session, trackSources, mimeType)
     activeSession = session
     if (windows) {
@@ -588,12 +590,24 @@ async function startRecording({
 
 // The nodes that feed the separate Me / Them tracks, or null for none. In person the whole room is
 // on the microphone, so there is no Me / Them split: only the mixed file is recorded and transcribed.
-export function meetingTrackSources<T>({ inPerson, microphone, system }: { inPerson: boolean; microphone: T; system: T }): { me: T; them: T } | null {
+// Me prefers the echo-cancelled live microphone, so speaker audio from the call doesn't bleed into
+// your track; without one it falls back to the raw microphone.
+export function meetingTrackSources<T>({
+  inPerson,
+  microphone,
+  liveMicrophone,
+  system,
+}: {
+  inPerson: boolean
+  microphone: T
+  liveMicrophone?: T | null
+  system: T
+}): { me: T; them: T } | null {
   if (inPerson) return null
-  return { me: microphone, them: system }
+  return { me: liveMicrophone || microphone, them: system }
 }
 
-// Me = the microphone bus (survives a reopened microphone), Them = the system audio, each its
+// Me = the (live) microphone bus (survives a reopened microphone), Them = the system audio, each its
 // own file. Best effort: a track that can't start is skipped and the mix records as normal.
 function startTracks(session: Session, sources: { me: AudioNode; them: AudioNode }, mimeType: string) {
   for (const track of ["me", "them"] as const) {

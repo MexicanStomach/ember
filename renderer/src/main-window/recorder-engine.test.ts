@@ -79,13 +79,18 @@ describe("microphone reopen", () => {
 
 describe("separate Me / Them track sources", () => {
   const microphone = { name: "raw microphone bus" }
+  const liveMicrophone = { name: "echo-cancelled live microphone bus" }
   const system = { name: "system audio" }
 
-  test("a call records Me from the microphone and Them from the system audio", () => {
-    expect(meetingTrackSources({ inPerson: false, microphone, system })).toEqual({ me: microphone, them: system })
+  test("a call records Me from the echo-cancelled live microphone, so the call's audio doesn't bleed in", () => {
+    expect(meetingTrackSources({ inPerson: false, microphone, liveMicrophone, system })).toEqual({ me: liveMicrophone, them: system })
+  })
+
+  test("without an echo-cancelled stream Me falls back to the raw microphone", () => {
+    expect(meetingTrackSources({ inPerson: false, microphone, liveMicrophone: null, system })).toEqual({ me: microphone, them: system })
   })
 
   test("an in-person meeting records no extra tracks: the mixed file is used", () => {
-    expect(meetingTrackSources({ inPerson: true, microphone, system })).toBeNull()
+    expect(meetingTrackSources({ inPerson: true, microphone, liveMicrophone, system })).toBeNull()
   })
 })

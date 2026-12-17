@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { trackPaths, mergeTrackTranscripts, transcribeMeetingAudio } = require("../src/meeting-tracks");
+const { trackPaths, mergeTrackTranscripts, transcribeMeetingAudio, dropBleedSegments, tokenSimilarity } = require("../src/meeting-tracks");
 
 test("track files sit beside the mixed audio", () => {
   const audioPath = path.join("notes", "2026-12-16-0900-2.webm");
@@ -249,4 +249,58 @@ test("processMeeting passes inPerson through to the transcript", async () => {
     delete require.cache[require.resolve("../src/process-meeting")];
   }
   assert.deepEqual(seen, [true]);
+});
+
+test("token similarity is the Jaccard index of normalized words", () => {
+  assert.equal(tokenSimilarity("Can you hear me?", "can you HEAR me"), 1);
+  assert.equal(tokenSimilarity("the quarterly numbers look good", "the numbers look good"), 0.8);
+  assert.equal(tokenSimilarity("hello there", "goodbye now"), 0);
+  assert.equal(tokenSimilarity("", "anything"), 0);
+});
+
+test("a Me line that repeats an overlapping Them line is speaker bleed and is dropped", () => {
+  const them = [{ start: 10, end: 14, text: "Let's look at the quarterly numbers first." }];
+  const kept = dropBleedSegments(
+    [
+      { start: 2, end: 4, text: "Morning everyone." },
+      // Same words, same time: the call's audio picked up by your microphone.
+      { start: 10.5, end: 14.2, text: "let's look at the quarterly numbers" },
+      { start: 15, end: 17, text: "Sounds good to me." },
+    ],
+    them,
+  );
+  assert.deepEqual(kept.map((segment) => segment.text), ["Morning everyone.", "Sounds good to me."]);
+});
+
+test("bleed needs both a 50% time overlap and similar text", () => {
+  const them = [{ start: 10, end: 14, text: "Let's look at the quarterly numbers first." }];
+  // Overlapping but different words: you talking over them.
+  assert.equal(dropBleedSegments([{ start: 10, end: 14, text: "Sorry, can I jump in here?" }], them).length, 1);
+  // Same words, but at another time: you repeating them back.
+  assert.equal(dropBleedSegments([{ start: 30, end: 34, text: "Let's look at the quarterly numbers first." }], them).length, 1);
+  // Under half of the Me line overlaps.
+  assert.equal(dropBleedSegments([{ start: 12.5, end: 16, text: "Let's look at the quarterly numbers first." }], them).length, 1);
+  // Exactly half overlaps: dropped.
+  assert.equal(dropBleedSegments([{ start: 12, end: 16, text: "Let's look at the quarterly numbers first." }], them).length, 0);
+  // Too few words in common (3 of 7 distinct words, 0.43): kept.
+  assert.equal(dropBleedSegments([{ start: 10, end: 14, text: "look at the budget today please" }], [{ start: 10, end: 14, text: "look at the numbers" }]).length, 1);
+});
+
+test("per-track transcripts drop Me lines that are bleed from the Them track", async () => {
+  const { dir, audioPath } = await meetingDir();
+  await fs.writeFile(trackPaths(audioPath).me, "mic");
+  await fs.writeFile(trackPaths(audioPath).them, "system");
+  const result = await transcribeMeetingAudio({
+    audioPath,
+    settings: { speakerName: "Hayden" },
+    transcribe: async () => assert.fail("tracks exist"),
+    transcribeSegments: async (file) => ({
+      provider: "x",
+      segments: file.endsWith(".me.webm")
+        ? [{ start: 0, end: 1, text: "Hi." }, { start: 2, end: 4, text: "Can you all see my screen?" }]
+        : [{ start: 2, end: 4, text: "Can you all see my screen?" }],
+    }),
+  });
+  assert.equal(result.text, "Hayden: Hi.\nRemote speaker: Can you all see my screen?");
+  await fs.rm(dir, { recursive: true, force: true });
 });

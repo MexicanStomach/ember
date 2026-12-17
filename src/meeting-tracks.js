@@ -1,6 +1,7 @@
-// A meeting's separate Me / Them tracks: <stem>.me.webm (raw microphone) and <stem>.them.webm
-// (system audio), saved beside the mixed <stem>.webm. After a call each is transcribed on its own,
-// so every line is known to be you or the other side, then merged by time.
+// A meeting's separate Me / Them tracks: <stem>.me.webm (your microphone, echo-cancelled where
+// available) and <stem>.them.webm (system audio), saved beside the mixed <stem>.webm. After a call
+// each is transcribed on its own, so every line is known to be you or the other side, then merged
+// by time.
 
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
@@ -21,6 +22,51 @@ async function nonEmpty(filePath) {
 async function existingTracks(audioPath) {
   const paths = trackPaths(audioPath);
   return (await nonEmpty(paths.me)) && (await nonEmpty(paths.them)) ? paths : null;
+}
+
+const BLEED_OVERLAP = 0.5; // share of the Me line's time that a Them line covers
+const BLEED_SIMILARITY = 0.6; // token Jaccard index of the two lines
+
+function tokens(text) {
+  return new Set(
+    String(text || "")
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f'\u2019]/g, "")
+      .match(/[\p{L}\p{N}]+/gu) || [],
+  );
+}
+
+// The Jaccard index of two lines' normalized words (0 when either has none).
+function tokenSimilarity(left, right) {
+  const a = tokens(left);
+  const b = tokens(right);
+  if (a.size === 0 || b.size === 0) return 0;
+  let shared = 0;
+  for (const token of a) if (b.has(token)) shared++;
+  return shared / (a.size + b.size - shared);
+}
+
+// How much of `segment`'s time `other` covers, 0..1. A zero-length segment counts as covered when
+// it falls inside the other one.
+function overlapShare(segment, other) {
+  const start = Number(segment.start) || 0;
+  const end = Math.max(start, Number(segment.end) || 0);
+  const otherStart = Number(other.start) || 0;
+  const otherEnd = Math.max(otherStart, Number(other.end) || 0);
+  if (end === start) return start >= otherStart && start <= otherEnd && otherEnd > otherStart ? 1 : 0;
+  return Math.max(0, Math.min(end, otherEnd) - Math.max(start, otherStart)) / (end - start);
+}
+
+/**
+ * Drops the Me segments that are the call's audio heard by your microphone: a Me line at least
+ * half covered in time by a Them line with similar words (token Jaccard >= 0.6). Talking over the
+ * other side, or repeating their words later, is kept.
+ */
+function dropBleedSegments(mine, theirs) {
+  return (mine || []).filter(
+    (segment) => !(theirs || []).some((other) => overlapShare(segment, other) >= BLEED_OVERLAP && tokenSimilarity(segment.text, other.text) >= BLEED_SIMILARITY),
+  );
 }
 
 /**
@@ -60,7 +106,7 @@ async function transcribeMeetingAudio({ audioPath, settings, onProgress = () => 
       onProgress("Transcribing the other side's track…");
       const theirs = await transcribeSegments(tracks.them, settings, onProgress);
       const text = mergeTrackTranscripts([
-        { speaker: String(speakerName || settings.speakerName || "").trim() || "Me", segments: mine.segments },
+        { speaker: String(speakerName || settings.speakerName || "").trim() || "Me", segments: dropBleedSegments(mine.segments, theirs.segments) },
         { speaker: REMOTE_SPEAKER, segments: theirs.segments },
       ]);
       if (!text) throw new Error("Neither track had any speech.");
@@ -134,6 +180,8 @@ module.exports = {
   REMOTE_SPEAKER,
   trackPaths,
   existingTracks,
+  dropBleedSegments,
+  tokenSimilarity,
   mergeTrackTranscripts,
   transcribeMeetingAudio,
   openTrackStreams,
