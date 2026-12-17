@@ -604,6 +604,19 @@ export interface RecordingSummary {
   editedAt: string
 }
 
+/** A screen recording another device copied to the sync folder: read-only here. */
+export interface RemoteRecording {
+  id: string
+  title: string
+  createdAt: string
+  duration: number
+  deviceName: string
+  deviceId: string | null
+  hasThumb: boolean
+  /** The local copy, once it's been added to this device. */
+  localId: string | null
+}
+
 export interface RecordingFolder {
   id: string
   name: string
@@ -801,6 +814,11 @@ export interface MeetingRecorderBridge {
   onRecordingShare(handler: (progress: { id: string; url: string; state: "uploading" | "done" | "failed"; value: number; error?: string }) => void): () => void
   onRecordingExport(handler: (progress: { id: string; state: "running" | "done" | "failed" | "cancelled"; value: number; error?: string; path?: string }) => void): () => void
   onRecordingsChanged(handler: () => void): () => void
+  /** Other devices' screen recordings in the sync folder (empty while sync is off). */
+  remoteRecordingsList(): Promise<RemoteRecording[]>
+  /** Copies one into this device's library; resolves to its local id. */
+  importRemoteRecording(id: string): Promise<string>
+  onRemoteRecordingsChanged(handler: () => void): () => void
   onOpenRecording(handler: (id: string, edit: boolean, share: boolean) => void): void
   driveStatus(): Promise<DriveStatus>
   driveRequest<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>

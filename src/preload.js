@@ -305,6 +305,13 @@ contextBridge.exposeInMainWorld("meetingRecorder", {
     ipcRenderer.on("recordings:changed", listener);
     return () => ipcRenderer.removeListener("recordings:changed", listener);
   },
+  remoteRecordingsList: () => ipcRenderer.invoke("recordings:remote-list"),
+  importRemoteRecording: (id) => ipcRenderer.invoke("recordings:import-remote", id),
+  onRemoteRecordingsChanged: (handler) => {
+    const listener = () => handler();
+    ipcRenderer.on("recordings:remote-changed", listener);
+    return () => ipcRenderer.removeListener("recordings:remote-changed", listener);
+  },
   onOpenRecording: (handler) => {
     ipcRenderer.on("app:open-recording", (_event, id, edit, share) => handler(id, Boolean(edit), Boolean(share)));
   },
