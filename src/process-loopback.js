@@ -81,7 +81,10 @@ function selectLoopbackTargets(apps, call) {
 
 // Decides when to give up on process loopback. Feed it captured frame peaks and the target app's
 // session peak from AudioApps; it reports a fallback once the capture has stayed silent for 8 s
-// after the app was heard playing, or at once for an activation error or an unsupported OS.
+// continuously while every AudioApps snapshot in that window showed the app audibly playing
+// (peak > 0.01), or at once for an activation error or an unsupported OS. The window restarts
+// whenever a snapshot shows the app quiet (the other side stopped talking) or a captured frame is
+// audible, so pauses in the conversation never trigger a fallback.
 class LoopbackFallbackMonitor {
   constructor({ silentMs = SILENT_FALLBACK_MS, silentPeak = SILENT_PEAK, audiblePeak = SESSION_AUDIBLE_PEAK } = {}) {
     this.silentMs = silentMs;
@@ -92,7 +95,7 @@ class LoopbackFallbackMonitor {
     this.result = null;
   }
 
-  // Captured audio: any sound resets the silence timer.
+  // Captured audio: any sound resets the window.
   frame(peak, now = Date.now()) {
     if (this.result) return this.result;
     if (peak >= this.silentPeak) {
@@ -103,14 +106,18 @@ class LoopbackFallbackMonitor {
     return this.check(now);
   }
 
-  // The call app's loudest speaker session, from AudioApps (0 when it isn't playing).
+  // The call app's loudest speaker session, from AudioApps (0 when it isn't playing). An audible
+  // snapshot opens the window if none is open; a quiet one closes it.
   sessionPeak(peak, now = Date.now()) {
     if (this.result) return this.result;
-    if (peak > this.audiblePeak && this.silentWhileAudibleSince === null) this.silentWhileAudibleSince = now;
+    if (!(peak > this.audiblePeak)) {
+      this.silentWhileAudibleSince = null;
+      return null;
+    }
+    if (this.silentWhileAudibleSince === null) this.silentWhileAudibleSince = now;
     return this.check(now);
   }
 
-  // Captured sound since the app was heard clears the timer through frame(); this only reads it.
   check(now = Date.now()) {
     if (this.result) return this.result;
     if (this.silentWhileAudibleSince !== null && now - this.silentWhileAudibleSince >= this.silentMs) {

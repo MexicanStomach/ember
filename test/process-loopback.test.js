@@ -66,12 +66,42 @@ test("falls back after 8 s of captured silence while the app is audibly playing"
   assert.equal(monitor.sessionPeak(0.005, 500), null, "app quiet: no timer");
   assert.equal(monitor.frame(0, 4000), null);
   assert.equal(monitor.sessionPeak(0.2, 5000), null, "app audible, capture silent: timer starts");
-  assert.equal(monitor.frame(0, 12000), null);
-  assert.equal(monitor.sessionPeak(0, 12500), null, "a quiet moment doesn't reset the timer");
+  for (let now = 6000; now < 13000; now += 1000) {
+    assert.equal(monitor.sessionPeak(0.2, now), null, `still audible at ${now}`);
+    assert.equal(monitor.frame(0, now + 500), null);
+  }
   const result = monitor.frame(0, 13000);
   assert.deepEqual(result, { fallback: true, reason: "silent", message: SILENT_MESSAGE });
   assert.equal(SILENT_MESSAGE, "process loopback silent; using default device");
   assert.equal(monitor.frame(0.5, 14000), result, "the decision sticks");
+});
+
+test("the app going quiet resets the window: an audible app, then 10 s of quiet, never falls back", () => {
+  const monitor = new LoopbackFallbackMonitor();
+  monitor.sessionPeak(0.3, 0);
+  assert.equal(monitor.frame(0.2, 500), null, "captured sound while the app talks");
+  assert.equal(monitor.sessionPeak(0.3, 1000), null);
+  for (let now = 2000; now <= 12000; now += 500) {
+    assert.equal(monitor.sessionPeak(0.004, now), null, `app quiet at ${now}`);
+    assert.equal(monitor.frame(0, now + 250), null, `captured silence at ${now + 250}`);
+  }
+});
+
+test("intermittent app audio: the window restarts at every quiet snapshot", () => {
+  const monitor = new LoopbackFallbackMonitor();
+  // 6 s audible, 1 s quiet, repeated: capture silent throughout, but never 8 s of continuous audio.
+  for (let cycle = 0; cycle < 6; cycle++) {
+    const start = cycle * 7000;
+    for (let now = start; now < start + 6000; now += 500) {
+      assert.equal(monitor.sessionPeak(0.2, now), null, `audible at ${now}`);
+      assert.equal(monitor.frame(0, now + 250), null);
+    }
+    assert.equal(monitor.sessionPeak(0.01, start + 6000), null, "0.01 counts as quiet");
+    assert.equal(monitor.frame(0, start + 6500), null);
+  }
+  // Then the app stays audible for 8 s with a silent capture: fall back.
+  for (let now = 42000; now < 50000; now += 500) assert.equal(monitor.sessionPeak(0.2, now), null);
+  assert.equal(monitor.sessionPeak(0.2, 50000).reason, "silent");
 });
 
 test("captured sound resets the silence timer", () => {
