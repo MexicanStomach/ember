@@ -10,6 +10,9 @@ const { normalizeCustomTemplates } = require("./note-templates");
 const { valuesToRecords } = require("./sync/merge");
 const { isInside } = require("./sync/paths");
 
+const COACH_FRAMEWORKS = ["auto", "discovery", "bant", "meddic", "spin", "custom", "none"];
+const COACH_MODES = ["sales", "assistant", "success", "interviewer", "pitch", "general"];
+const COACH_FOCUSES = ["auto", "off", "talk-less", "ask-more", "fewer-fillers", "slow-down"];
 const DEFAULT_OPENROUTER_MODEL = "openai/gpt-5.6-luna";
 const NOTES_DESTINATIONS = ["folder", "notion", "both"];
 // Platform-specific defaults are shared with the runtime configuration.
@@ -147,12 +150,23 @@ class SettingsStore {
       captureSharedScreens: this.data.captureSharedScreens ?? true,
       whatsNewSeen: this.data.whatsNewSeen || "",
       liveNudges: this.data.liveNudges ?? true,
+      coaching: this.data.coaching ?? true,
       aiProvider: this.data.aiProvider === "local" ? "local" : "openrouter",
       noteTemplate: this.data.noteTemplate || "auto",
       customTemplates: normalizeCustomTemplates(this.data.customTemplates),
       sync: this.syncSettings(),
       localAiModelId: this.data.localAiModelId || "gemma-4-e2b-text",
       liveNudgeFrequency: ["often", "normal", "rarely"].includes(this.data.liveNudgeFrequency) ? this.data.liveNudgeFrequency : "normal",
+      coachMode: COACH_MODES.includes(this.data.coachMode) ? this.data.coachMode : "sales",
+      coachCues: this.data.coachCues ?? true,
+      coachChip: this.data.coachChip ?? true,
+      callGoals: this.data.callGoals ?? true,
+      coachFramework: COACH_FRAMEWORKS.includes(this.data.coachFramework) ? this.data.coachFramework : "auto",
+      coachChecklist: this.data.coachChecklist || "",
+      coachFocus: COACH_FOCUSES.includes(this.data.coachFocus) ? this.data.coachFocus : "auto",
+      knowledgeCues: this.data.knowledgeCues ?? true,
+      coachCompetitors: this.data.coachCompetitors || "",
+      practiceVoice: this.data.practiceVoice ?? true,
       speakerSeparation: this.data.speakerSeparation ?? true,
       learnZoomVoices: this.data.learnZoomVoices ?? true,
       microphoneLabel: this.data.microphoneLabel || this.defaults.microphoneLabel || "",
@@ -233,12 +247,23 @@ class SettingsStore {
       captureSharedScreens: runtime.captureSharedScreens,
       whatsNewSeen: runtime.whatsNewSeen,
       liveNudges: runtime.liveNudges,
+      coaching: runtime.coaching,
       aiProvider: runtime.aiProvider,
       noteTemplate: runtime.noteTemplate,
       customTemplates: runtime.customTemplates,
       sync: runtime.sync,
       localAiModelId: runtime.localAiModelId,
       liveNudgeFrequency: runtime.liveNudgeFrequency,
+      coachMode: runtime.coachMode,
+      coachCues: runtime.coachCues,
+      coachChip: runtime.coachChip,
+      callGoals: runtime.callGoals,
+      coachFramework: runtime.coachFramework,
+      coachChecklist: runtime.coachChecklist,
+      coachFocus: runtime.coachFocus,
+      knowledgeCues: runtime.knowledgeCues,
+      coachCompetitors: runtime.coachCompetitors,
+      practiceVoice: runtime.practiceVoice,
       learnZoomVoices: runtime.learnZoomVoices,
       notionDataSourceId: runtime.notionDataSourceId,
       openRouterModel: runtime.openRouterModel,
@@ -317,6 +342,7 @@ class SettingsStore {
     if (typeof update.knowledgeEnabled === "boolean") this.data.knowledgeEnabled = update.knowledgeEnabled;
     if (typeof update.captureSharedScreens === "boolean") this.data.captureSharedScreens = update.captureSharedScreens;
     if (typeof update.liveNudges === "boolean") this.data.liveNudges = update.liveNudges;
+    if (typeof update.coaching === "boolean") this.data.coaching = update.coaching;
     if (["local", "openrouter"].includes(update.aiProvider)) this.data.aiProvider = update.aiProvider;
     if (typeof update.noteTemplate === "string" && /^[a-z0-9-]{2,40}$/.test(update.noteTemplate)) this.data.noteTemplate = update.noteTemplate;
     if (update.sync && typeof update.sync === "object") {
@@ -354,6 +380,12 @@ class SettingsStore {
     }
     if (typeof update.localAiModelId === "string" && /^[a-z0-9.-]{1,60}$/.test(update.localAiModelId)) this.data.localAiModelId = update.localAiModelId;
     if (["often", "normal", "rarely"].includes(update.liveNudgeFrequency)) this.data.liveNudgeFrequency = update.liveNudgeFrequency;
+    for (const key of ["coachCues", "coachChip", "callGoals", "knowledgeCues", "practiceVoice"]) if (typeof update[key] === "boolean") this.data[key] = update[key];
+    if (COACH_MODES.includes(update.coachMode)) this.data.coachMode = update.coachMode;
+    if (COACH_FRAMEWORKS.includes(update.coachFramework)) this.data.coachFramework = update.coachFramework;
+    if (COACH_FOCUSES.includes(update.coachFocus)) this.data.coachFocus = update.coachFocus;
+    if (typeof update.coachChecklist === "string") this.data.coachChecklist = update.coachChecklist.slice(0, 1000);
+    if (typeof update.coachCompetitors === "string") this.data.coachCompetitors = update.coachCompetitors.slice(0, 500);
     if (typeof update.whatsNewSeen === "string") this.data.whatsNewSeen = update.whatsNewSeen.slice(0, 20);
     if (Array.isArray(update.dictationSnippets)) this.data.dictationSnippets = normalizeSnippets(update.dictationSnippets);
     if (typeof update.dictationWhisper === "boolean") this.data.dictationWhisper = update.dictationWhisper;
