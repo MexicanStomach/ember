@@ -8,6 +8,8 @@ config.publish = null
 config.mac = {
   ...config.mac,
   identity: "-",
+  // The zip is the reliable artifact; CI builds the DMG separately with hdiutil retries.
+  target: [{ target: "zip", arch: ["arm64"] }],
   hardenedRuntime: false,
   notarize: false,
   extraResources: (config.mac.extraResources || []).filter((entry) => !String(entry.from).startsWith("native/drive/")),

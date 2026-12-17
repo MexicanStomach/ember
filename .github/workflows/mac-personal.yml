@@ -55,6 +55,17 @@ jobs:
           npx --no-install electron-builder --mac --arm64 --publish never --config dist-personal-mac.json
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Build DMG (hdiutil can report a busy device on hosted runners, so retry)
+        continue-on-error: true
+        run: |
+          app=$(ls -d dist/mac-arm64/*.app | head -1)
+          version=$(node -p 'require("./package.json").version')
+          for attempt in 1 2 3 4; do
+            rm -f "dist/Ember-$version-arm64.dmg"
+            hdiutil create -volname "Ember $version" -srcfolder "$app" -ov -format UDZO "dist/Ember-$version-arm64.dmg" && break
+            sleep 10
+          done
+          test -f "dist/Ember-$version-arm64.dmg"
       - name: Verify app signature and bundle
         run: |
           app=$(ls -d dist/mac-arm64/*.app | head -1)
@@ -68,5 +79,5 @@ jobs:
           name: ember-mac-personal-arm64
           path: |
             dist/*.dmg
-            dist/*-mac.zip
+            dist/*.zip
           if-no-files-found: error
