@@ -10,7 +10,7 @@ const OWN = { id: "11111111-1111-4111-8111-111111111111", name: "this-pc" };
 const OTHER = "22222222-2222-4222-8222-222222222222";
 
 function tempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ember-remote-rec-"));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ember-remote-rec-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
