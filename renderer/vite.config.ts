@@ -16,6 +16,8 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     target: "chrome130",
+    // AudioWorklet modules load under the page's CSP (script-src 'self'), so never inline them as data: URLs.
+    assetsInlineLimit: (file) => (file.endsWith("-worklet.js") ? false : undefined),
     rollupOptions: {
       input: {
         index: resolve(import.meta.dirname, "index.html"),

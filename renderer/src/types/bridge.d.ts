@@ -966,6 +966,14 @@ export interface MeetingRecorderBridge {
     startedAt: number | null
     endedAt: number
   }): Promise<boolean>
+  // Per-app call audio (Windows process loopback). Absent on older preloads and other platforms.
+  startSystemAudio?(): Promise<
+    | { mode: "process"; sampleRate: number; pids: number[] }
+    | { mode: "default"; reason: string; message?: string }
+  >
+  stopSystemAudio?(): Promise<boolean>
+  onSystemAudioPcm?(handler: (samples: ArrayBuffer) => void): () => void
+  onSystemAudioFallback?(handler: (result: { reason: string; message: string }) => void): () => void
   startAppRecording(options?: { inPerson?: boolean }): Promise<boolean>
   stopAppRecording(): Promise<boolean>
   hideControls(): Promise<void>

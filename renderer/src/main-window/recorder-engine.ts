@@ -3,6 +3,8 @@
 // Ported unchanged in behaviour from the original recorder renderer. On Windows the live path
 // adapts to the room's noise, cancels echo, drops speaker bleed and survives microphone changes.
 
+import { openSystemStream } from "./system-stream"
+
 type Source = "microphone" | "system"
 
 interface LiveCapture {
@@ -463,7 +465,7 @@ async function startRecording({
     const microphone = await openPreferredMicrophone(microphoneLabel)
     microphoneStream = microphone.stream
     liveMicrophoneStream = await openLiveMicrophone(microphone.deviceId, microphoneStream, windows)
-    systemStream = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true })
+    systemStream = await openSystemStream()
     const systemAudioTracks = systemStream.getAudioTracks()
     if (systemAudioTracks.length === 0) {
       throw new Error(
