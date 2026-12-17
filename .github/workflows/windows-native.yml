@@ -186,6 +186,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows audio session enumeration failed' }
           $result = $output | ConvertFrom-Json
           if ($result.type -ne 'audio-apps' -or $null -eq $result.apps) { throw 'Missing audio session snapshot' }
+      - name: Verify per-app call audio (WASAPI process loopback)
+        if: ${{ !cancelled() && steps.native.conclusion == 'success' }}
+        # Hosted runners may have no audio endpoint; the real check runs on a PC with speakers.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          node scripts/test-windows-process-loopback.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify native Windows area picker input and capture
         if: ${{ !cancelled() && steps.native.conclusion == 'success' }}
         shell: pwsh
