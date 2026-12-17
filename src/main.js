@@ -86,6 +86,8 @@ const { callNoteCommand } = require("./call-notes");
 const { AppSync, OfflineNotes, effectiveNotesDir } = require("./sync/app-sync");
 const { detectGoogleDriveRoots } = require("./sync/drive-folder");
 const { copyExistingNotes, copyRecordingOut } = require("./sync/files");
+const { listRemoteRecordings, remoteMediaFile, importRemoteRecording } = require("./sync/remote-recordings");
+const { loadDevice } = require("./sync/device");
 const { DictionarySuggestions } = require("./dictionary-suggestions");
 const { ClipboardHistory } = require("./clipboard-history");
 const { ClipboardPicker } = require("./clipboard-picker");
@@ -3992,6 +3994,8 @@ async function serveRecordingMedia(request) {
     const [, id, kind] = url.pathname.split("/");
     let file = null;
     if (url.hostname === "recording" && ["video", "thumb", "edited", "finished", "camera", "system"].includes(kind) && recordings?.get(id)) file = recordings.file(id, kind);
+    // Other devices' recordings in the sync folder, read-only: only inside its Recordings folder.
+    else if (url.hostname === "remote-recording") file = remoteMediaFile(appSync?.recordingsDir, id, kind);
     // The editor's own files: macOS cursors, wallpapers, and backgrounds and audio you've added.
     else if (url.hostname === "cursor" && /^[a-z-]+$/.test(id)) file = path.join(EDITOR_CURSORS_DIR, `${id}.png`);
     else if (url.hostname === "wallpaper" && /^[\w-]+$/.test(id)) file = path.join(EDITOR_WALLPAPERS_DIR, `${id}${kind === "thumb" ? ".thumb" : ""}.jpg`);
@@ -5285,6 +5289,7 @@ function startAppSync() {
   offlineNotes = new OfflineNotes({ statePath: path.join(app.getPath("userData"), "sync-offline-notes.json") });
   appSync.on("status", () => {
     sendToPanels("sync:status-changed", syncState());
+    recorderWindow?.webContents.send("recordings:remote-changed");
     // Drive came back (or went away): move the notes folder with it, but never mid-call.
     if (phase === "idle" && effectiveNotesDir({ ...settings, notesDir: settingsStore.runtime().notesDir }) !== settings.notesDir) {
       void refreshRuntimeSettings().then(() => {
@@ -5321,13 +5326,35 @@ async function syncRecordingOut(id) {
       id,
       video: plainVideo(id),
       thumb: recordings.file(id, "thumb"),
-      meta: { title: item.title || "", createdAt: item.createdAt, duration: item.duration || 0, device: os.hostname() },
+      meta: { title: item.title || "", createdAt: item.createdAt, duration: item.duration || 0, device: os.hostname(), deviceId: thisDevice().id },
       recordingsDir: folder,
     });
   } catch (error) {
     console.warn("Couldn't copy the recording to the sync folder:", error.message);
   }
 }
+let syncDevice = null;
+function thisDevice() {
+  syncDevice ||= loadDevice(app.getPath("userData"));
+  return { id: syncDevice.id, name: os.hostname() };
+}
+// Other devices' screen recordings, listed from their meta.json: nothing is downloaded until played.
+ipcMain.handle("recordings:remote-list", async () => {
+  const items = await listRemoteRecordings(appSync?.recordingsDir, thisDevice());
+  const local = Object.values(recordings?.items || {});
+  return items.map(({ dir: _dir, files, ...item }) => ({
+    ...item,
+    hasThumb: files.includes("recording.jpg"),
+    localId: local.find((entry) => entry.origin?.id === item.id && entry.origin.deviceName === item.deviceName && entry.origin.deviceId === item.deviceId)?.id || null,
+  }));
+});
+ipcMain.handle("recordings:import-remote", async (_event, id) => {
+  const folder = appSync?.recordingsDir;
+  if (!folder) throw new Error("Sync isn't running, so the other device's recordings can't be reached.");
+  const localId = await importRemoteRecording({ recordingsDir: folder, id: String(id || ""), store: recordings });
+  recordingsChanged();
+  return localId;
+});
 ipcMain.handle("sync:status", () => syncState());
 ipcMain.handle("sync:detect-roots", async () => {
   const roots = await detectDriveRoots();

@@ -33,7 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { plainWebcam } from "@/editor/model"
 import { webcamRect } from "@/editor/render"
 import { squirclePath, type Layout } from "@/editor/scene"
-import type { RecordingDetail, RecordingFolder, RecordingImport, RecordingSummary, TranscriptFormat } from "@/types/bridge"
+import type { RecordingDetail, RecordingFolder, RecordingImport, RecordingSummary, RemoteRecording, TranscriptFormat } from "@/types/bridge"
 
 import { EditorPage } from "@/editor/Editor"
 
@@ -415,6 +415,7 @@ function RecordingList({ onOpen, shortcut }: { onOpen: (id: string) => void; sho
           )}
         </>
       )}
+      <OtherDevices query={query} onError={(text) => setNotice({ text, error: true })} />
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -492,6 +493,112 @@ function RecordingList({ onOpen, shortcut }: { onOpen: (id: string) => void; sho
       </AlertDialog>
       </div>
     </Page>
+  )
+}
+
+const remoteMedia = (id: string, kind: "video" | "thumb") => `ember-media://remote-recording/${id}/${kind}`
+
+/** Other devices' recordings in the sync folder: listed from what they wrote down, refreshed as sync looks again. */
+function useRemoteRecordings() {
+  const [items, setItems] = useState<RemoteRecording[]>([])
+  const last = useRef("")
+  const load = useCallback(async () => {
+    const next = await window.meetingRecorder.remoteRecordingsList().catch(() => [])
+    const signature = JSON.stringify(next)
+    if (signature === last.current) return
+    last.current = signature
+    setItems(next)
+  }, [])
+  useEffect(() => {
+    void load()
+    const offSync = window.meetingRecorder.onRemoteRecordingsChanged(() => void load())
+    const offLocal = window.meetingRecorder.onRecordingsChanged(() => void load())
+    return () => {
+      offSync()
+      offLocal()
+    }
+  }, [load])
+  return items
+}
+
+/** Read-only rows: play the synced copy where it is, or add a copy of your own. Hidden while there are none. */
+function OtherDevices({ query, onError }: { query: string; onError: (text: string) => void }) {
+  const items = useRemoteRecordings()
+  const [playing, setPlaying] = useState<string | null>(null)
+  const [adding, setAdding] = useState<Set<string>>(new Set())
+  const needle = query.trim().toLowerCase()
+  const shown = needle ? items.filter((item) => `${item.title}\n${item.deviceName}`.toLowerCase().includes(needle)) : items
+  if (!shown.length) return null
+  const add = async (id: string) => {
+    setAdding((current) => new Set(current).add(id))
+    try {
+      await window.meetingRecorder.importRemoteRecording(id)
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") : "Couldn't add it to this device.")
+    } finally {
+      setAdding((current) => {
+        const next = new Set(current)
+        next.delete(id)
+        return next
+      })
+    }
+  }
+  return (
+    <section className="flex flex-col gap-3">
+      <SectionTitle aside="Kept in your sync folder">From other devices</SectionTitle>
+      <ul className="flex flex-col border-t border-border">
+        {shown.map((item) => (
+          <li key={item.id} className="flex flex-col border-b border-border">
+            <div className="flex items-center gap-4 py-3">
+              <div className="aspect-video w-24 shrink-0 overflow-hidden rounded-lg bg-black/40">
+                {item.hasThumb ? (
+                  <img src={remoteMedia(item.id, "thumb")} alt="" className="size-full object-cover" />
+                ) : (
+                  <div className="flex size-full items-center justify-center text-faint">
+                    <HugeiconsIcon icon={Video01Icon} strokeWidth={1.5} className="size-5" />
+                  </div>
+                )}
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <h3 className="truncate text-[14px] font-medium text-foreground">{item.title}</h3>
+                <p className="flex flex-wrap items-center gap-x-2 text-[12.5px] text-faint">
+                  <span>From {item.deviceName}</span>
+                  <span>·</span>
+                  <span>{when(item.createdAt)}</span>
+                  <span>·</span>
+                  <span className="tabular">{clock(item.duration)}</span>
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button variant="pill" className="h-8 px-3.5 text-[13px]" aria-expanded={playing === item.id} onClick={() => setPlaying(playing === item.id ? null : item.id)}>
+                  {playing === item.id ? "Close" : "Play"}
+                </Button>
+                {item.localId ? (
+                  <span className="flex h-8 items-center gap-1.5 px-2 text-[13px] text-muted-foreground">
+                    <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} className="size-3.5" /> On this device
+                  </span>
+                ) : (
+                  <Button variant="pill" className="h-8 px-3.5 text-[13px]" disabled={adding.has(item.id)} onClick={() => void add(item.id)}>
+                    {adding.has(item.id) ? <Spinner className="size-3.5" /> : null}
+                    {adding.has(item.id) ? "Adding" : "Add to this device"}
+                  </Button>
+                )}
+              </div>
+            </div>
+            {playing === item.id ? (
+              <video
+                src={remoteMedia(item.id, "video")}
+                poster={item.hasThumb ? remoteMedia(item.id, "thumb") : undefined}
+                controls
+                autoPlay
+                preload="metadata"
+                className="mb-4 aspect-video w-full max-w-[880px] rounded-xl bg-black"
+              />
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
