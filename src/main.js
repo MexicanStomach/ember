@@ -86,7 +86,7 @@ const { callNoteCommand } = require("./call-notes");
 const { AppSync, OfflineNotes, effectiveNotesDir } = require("./sync/app-sync");
 const { detectGoogleDriveRoots } = require("./sync/drive-folder");
 const { copyExistingNotes, copyRecordingOut } = require("./sync/files");
-const { listRemoteRecordings, resolveRemoteMediaFile, importRemoteRecording } = require("./sync/remote-recordings");
+const { listRemoteRecordings, resolveRemoteMediaFile, importRemoteRecording, RemoteListRefresh } = require("./sync/remote-recordings");
 const { loadDevice } = require("./sync/device");
 const { DictionarySuggestions } = require("./dictionary-suggestions");
 const { ClipboardHistory } = require("./clipboard-history");
@@ -5260,6 +5260,7 @@ function reconcileOfflineNotes() {
   });
   return offlineNotesRun;
 }
+let remoteListRefresh = null;
 function syncState() {
   return { ...appSync.status(), ...settings.sync, notesDir: settings.notesDir, roots: driveRoots, notice: syncNotice };
 }
@@ -5280,9 +5281,13 @@ function startAppSync() {
     },
   });
   offlineNotes = new OfflineNotes({ statePath: path.join(app.getPath("userData"), "sync-offline-notes.json") });
+  // Other devices' recordings are listed again only after a sync pass finishes (lastSyncAt), at
+  // most every 30 s, not on every progress update.
+  remoteListRefresh?.dispose();
+  remoteListRefresh = new RemoteListRefresh({ notify: () => recorderWindow?.webContents.send("recordings:remote-changed") });
   appSync.on("status", () => {
     sendToPanels("sync:status-changed", syncState());
-    recorderWindow?.webContents.send("recordings:remote-changed");
+    remoteListRefresh.status(appSync.status());
     // Drive came back (or went away): move the notes folder with it, but never mid-call.
     if (phase === "idle" && effectiveNotesDir({ ...settings, notesDir: settingsStore.runtime().notesDir }) !== settings.notesDir) {
       void refreshRuntimeSettings().then(() => {

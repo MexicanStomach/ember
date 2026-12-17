@@ -498,7 +498,8 @@ function RecordingList({ onOpen, shortcut }: { onOpen: (id: string) => void; sho
 
 const remoteMedia = (id: string, kind: "video" | "thumb") => `ember-media://remote-recording/${id}/${kind}`
 
-/** Other devices' recordings in the sync folder: listed from what they wrote down, refreshed as sync looks again. */
+/** Other devices' recordings in the sync folder: listed when the page opens, after a sync pass finishes (main sends at most one
+ * refresh every 30 s) and when the local library changes. */
 function useRemoteRecordings() {
   const [items, setItems] = useState<RemoteRecording[]>([])
   const last = useRef("")
@@ -552,7 +553,7 @@ function OtherDevices({ query, onError }: { query: string; onError: (text: strin
             <div className="flex items-center gap-4 py-3">
               <div className="aspect-video w-24 shrink-0 overflow-hidden rounded-lg bg-black/40">
                 {item.hasThumb ? (
-                  <img src={remoteMedia(item.id, "thumb")} alt="" className="size-full object-cover" />
+                  <img src={remoteMedia(item.id, "thumb")} alt="" loading="lazy" decoding="async" className="size-full object-cover" />
                 ) : (
                   <div className="flex size-full items-center justify-center text-faint">
                     <HugeiconsIcon icon={Video01Icon} strokeWidth={1.5} className="size-5" />

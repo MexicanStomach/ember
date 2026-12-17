@@ -123,4 +123,45 @@ async function importRemoteRecording({ recordingsDir, id, store, now = new Date(
   return localId;
 }
 
-module.exports = { listRemoteRecordings, remoteMediaFile, resolveRemoteMediaFile, importRemoteRecording };
+/**
+ * When to tell the Recordings page to list other devices' recordings again: only when a sync
+ * status carries a new lastSyncAt (a finished pass, or sync turning off), and at most once every
+ * 30 s; a change inside the window is sent when it ends. The page also lists when it opens.
+ */
+class RemoteListRefresh {
+  constructor({ notify, intervalMs = 30000, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+    Object.assign(this, { notify, intervalMs, now, setTimer, clearTimer });
+    this.lastSyncAt = undefined;
+    this.lastSent = -Infinity;
+    this.timer = null;
+    this.disposed = false;
+  }
+
+  status(state) {
+    if (this.disposed) return;
+    const at = state?.lastSyncAt ?? null;
+    if (at === this.lastSyncAt) return;
+    this.lastSyncAt = at;
+    if (this.timer) return; // already due at the end of the window
+    const wait = this.lastSent + this.intervalMs - this.now();
+    if (wait <= 0) this.#send();
+    else this.timer = this.setTimer(() => {
+      this.timer = null;
+      this.#send();
+    }, wait);
+  }
+
+  #send() {
+    if (this.disposed) return;
+    this.lastSent = this.now();
+    this.notify();
+  }
+
+  dispose() {
+    this.disposed = true;
+    if (this.timer) this.clearTimer(this.timer);
+    this.timer = null;
+  }
+}
+
+module.exports = { listRemoteRecordings, remoteMediaFile, resolveRemoteMediaFile, importRemoteRecording, RemoteListRefresh };

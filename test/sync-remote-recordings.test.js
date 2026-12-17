@@ -182,3 +182,50 @@ test("a Recordings folder reached through a link still serves its own files", as
   fs.symlinkSync(real, linkedRoot, "junction");
   assert.equal(await resolveRemoteMediaFile(linkedRoot, "20261201-090000", "video"), fs.realpathSync(path.join(real, "20261201-090000", "recording.mp4")));
 });
+
+test("the remote list refreshes only when lastSyncAt changes, at most every 30 s", () => {
+  const { RemoteListRefresh } = require("../src/sync/remote-recordings");
+  let clock = 0;
+  const timers = [];
+  const sent = [];
+  const refresh = new RemoteListRefresh({
+    notify: () => sent.push(clock),
+    now: () => clock,
+    setTimer: (callback, ms) => {
+      const timer = { at: clock + ms, callback };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimer: (timer) => timers.splice(timers.indexOf(timer), 1),
+  });
+  const run = (until) => {
+    clock = until;
+    for (const timer of timers.filter((item) => item.at <= until)) {
+      timers.splice(timers.indexOf(timer), 1);
+      timer.callback();
+    }
+  };
+
+  refresh.status({ state: "ok", lastSyncAt: 1000 });
+  assert.deepEqual(sent, [0], "the first sync lists at once");
+  // Status events that don't change lastSyncAt (progress, notices) never re-list.
+  for (let index = 0; index < 20; index++) refresh.status({ state: "syncing", lastSyncAt: 1000 });
+  assert.deepEqual(sent, [0]);
+
+  clock = 5000;
+  refresh.status({ state: "ok", lastSyncAt: 5000 });
+  refresh.status({ state: "ok", lastSyncAt: 6000 });
+  assert.deepEqual(sent, [0], "too soon: held");
+  run(29999);
+  assert.deepEqual(sent, [0]);
+  run(30000);
+  assert.deepEqual(sent, [0, 30000], "one refresh at the end of the window");
+  run(120000);
+  assert.deepEqual(sent, [0, 30000], "nothing changed since");
+
+  refresh.status({ state: "off", lastSyncAt: null });
+  assert.deepEqual(sent, [0, 30000, 120000], "sync turning off is a change too");
+  refresh.dispose();
+  refresh.status({ state: "ok", lastSyncAt: 9 });
+  assert.equal(timers.length, 0);
+});
