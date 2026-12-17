@@ -121,6 +121,7 @@ internal static class Program
             try {
                 if(args.Length==1 && args[0]=="cloud-files") { if(!OperatingSystem.IsWindowsVersionAtLeast(10,0,16299)) throw new PlatformNotSupportedException("Ember Drive requires Windows 10 version 1709 or later."); CloudFiles.Run(); return; }
                 if(args.Length==1 && (args[0]=="observe-audio" || args[0]=="audio-apps")) { AudioApps.Run(args[0]=="audio-apps"); return; }
+                if(args[0]=="loopback-capture") { var code=ProcessLoopback.Run(args); Console.Error.Flush(); Environment.Exit(code); }
                 if(args.Length==3 && args[0]=="extract-rtf" && args[1]=="--file") {
                     if(new System.IO.FileInfo(args[2]).Length>30*1024*1024) throw new InvalidOperationException("Document exceeds the 30 MB limit.");
                     Console.OutputEncoding=new System.Text.UTF8Encoding(false);
