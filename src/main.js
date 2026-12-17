@@ -1192,8 +1192,9 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     const paths = await allocateMeetingPaths(settings.notesDir, startedAt);
     const stream = fs.createWriteStream(paths.audioPath, { flags: "wx", mode: 0o600 });
     await waitForStreamOpen(stream);
-    // The raw microphone and the system audio, each in its own file beside the mix (optional).
-    const trackStreams = await openTrackStreams(paths.audioPath);
+    // Your microphone and the system audio, each in its own file beside the mix (optional). Not for
+    // in-person meetings: the whole room is on the microphone, so the mix is transcribed instead.
+    const trackStreams = inPerson ? {} : await openTrackStreams(paths.audioPath);
     if (inPerson) origin = "in-person";
     const callApp = origin === "zoom-auto" ? zoomAutoRecording?.source() || "Zoom" : null;
     recording = {
@@ -1251,6 +1252,7 @@ async function startRecording({ origin = "manual", inPerson = false } = {}) {
     await sendRecorderCommand("start", {
       microphoneLabel: settings.microphoneLabel,
       mappedSystemOutputLabel: settings.mappedSystemOutputLabel,
+      inPerson,
     });
     capturing = true;
     if (transcriberLoad && loadWhileRecording && !liveTranscriber) {

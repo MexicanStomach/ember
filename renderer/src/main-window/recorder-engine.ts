@@ -453,9 +453,11 @@ async function reopenMicrophone(session: Session, reason: "ended" | "devicechang
 async function startRecording({
   microphoneLabel = "Microphone",
   mappedSystemOutputLabel = "System Audio",
+  inPerson = false,
 }: {
   microphoneLabel?: string
   mappedSystemOutputLabel?: string
+  inPerson?: boolean
 }) {
   if (activeSession) throw new Error("A recording is already active.")
   onStatus("Opening microphone and system audio…")
@@ -555,7 +557,8 @@ async function startRecording({
       })
     })
     recorder.start(1000)
-    startTracks(session, { me: microphoneBus, them: systemSource }, mimeType)
+    const trackSources = meetingTrackSources<AudioNode>({ inPerson, microphone: microphoneBus, system: systemSource })
+    if (trackSources) startTracks(session, trackSources, mimeType)
     activeSession = session
     if (windows) {
       watchMicrophone(session)
@@ -583,7 +586,14 @@ async function startRecording({
   }
 }
 
-// Me = the raw microphone bus (survives a reopened microphone), Them = the system audio, each its
+// The nodes that feed the separate Me / Them tracks, or null for none. In person the whole room is
+// on the microphone, so there is no Me / Them split: only the mixed file is recorded and transcribed.
+export function meetingTrackSources<T>({ inPerson, microphone, system }: { inPerson: boolean; microphone: T; system: T }): { me: T; them: T } | null {
+  if (inPerson) return null
+  return { me: microphone, them: system }
+}
+
+// Me = the microphone bus (survives a reopened microphone), Them = the system audio, each its
 // own file. Best effort: a track that can't start is skipped and the mix records as normal.
 function startTracks(session: Session, sources: { me: AudioNode; them: AudioNode }, mimeType: string) {
   for (const track of ["me", "them"] as const) {

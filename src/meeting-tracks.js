@@ -48,10 +48,11 @@ function mergeTrackTranscripts(tracks) {
 /**
  * The post-call transcript. With both track files it transcribes each and labels the lines (you by
  * your speaker name, the system track as the remote side); otherwise, or if that fails, the mixed
- * recording as before.
+ * recording as before. An in-person meeting always uses the mixed recording: everyone in the room
+ * is on the microphone, so a Me / Them split would label the whole room as you.
  */
-async function transcribeMeetingAudio({ audioPath, settings, onProgress = () => {}, speakerName, transcribe, transcribeSegments }) {
-  const tracks = await existingTracks(audioPath);
+async function transcribeMeetingAudio({ audioPath, settings, onProgress = () => {}, speakerName, inPerson = false, transcribe, transcribeSegments }) {
+  const tracks = inPerson ? null : await existingTracks(audioPath);
   if (tracks) {
     try {
       onProgress("Transcribing your track…");

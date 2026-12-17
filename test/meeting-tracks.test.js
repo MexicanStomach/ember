@@ -210,3 +210,43 @@ test("discarding track streams removes their files", async () => {
   assert.deepEqual(await fs.readdir(dir), ["2026-12-16-0900.webm"]);
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+test("an in-person meeting uses the mixed recording even if track files exist", async () => {
+  const { dir, audioPath } = await meetingDir();
+  await fs.writeFile(trackPaths(audioPath).me, "mic");
+  await fs.writeFile(trackPaths(audioPath).them, "system");
+  const tracksUsed = [];
+  const result = await transcribeMeetingAudio({
+    audioPath,
+    inPerson: true,
+    settings: { speakerName: "Hayden" },
+    transcribe: async () => ({ text: "mixed", provider: "local" }),
+    // In person everyone is on the microphone, so there is no Me / Them split to transcribe.
+    transcribeSegments: async (file) => {
+      tracksUsed.push(file);
+      return { provider: "x", segments: [{ start: 0, end: 1, text: "Hello." }] };
+    },
+  });
+  assert.deepEqual(tracksUsed, []);
+  assert.deepEqual(result, { text: "mixed", provider: "local" });
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("processMeeting passes inPerson through to the transcript", async () => {
+  const meetingTracks = require("../src/meeting-tracks");
+  const original = meetingTracks.transcribeMeetingAudio;
+  const seen = [];
+  meetingTracks.transcribeMeetingAudio = async (options) => {
+    seen.push(options.inPerson);
+    throw new Error("stop here");
+  };
+  delete require.cache[require.resolve("../src/process-meeting")];
+  try {
+    const { processMeeting } = require("../src/process-meeting");
+    await assert.rejects(processMeeting({ audioPath: "x.webm", settings: {}, inPerson: true, onProgress() {} }), /stop here/);
+  } finally {
+    meetingTracks.transcribeMeetingAudio = original;
+    delete require.cache[require.resolve("../src/process-meeting")];
+  }
+  assert.deepEqual(seen, [true]);
+});

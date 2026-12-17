@@ -21,6 +21,7 @@ async function processMeeting({
   slides = [],
   template = null,
   speakerName = "",
+  inPerson = false,
 }) {
   const transcription = transcript?.trim()
     ? {
@@ -28,7 +29,7 @@ async function processMeeting({
         provider: transcriptionProvider || "Parakeet TDT 0.6B v3",
       }
     : // Separate Me / Them tracks when they were saved; the mixed recording otherwise.
-      await transcribeMeetingAudio({ audioPath, settings, onProgress, speakerName, transcribe: transcribeAudio, transcribeSegments });
+      await transcribeMeetingAudio({ audioPath, settings, onProgress, speakerName, inPerson, transcribe: transcribeAudio, transcribeSegments });
   const summary = await summarizeTranscript(transcription.text, settings, onProgress, { userNotes, sharedScreens: slides, template });
 
   const analysis = {

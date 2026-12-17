@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { framesAt, isBleedFrames, isSpeech, nextNoiseFloor, reopenDeviceId } from "./recorder-engine"
+import { framesAt, isBleedFrames, isSpeech, meetingTrackSources, nextNoiseFloor, reopenDeviceId } from "./recorder-engine"
 
 describe("adaptive voice detection", () => {
   test("the noise floor follows quiet frames with an EMA of 0.05", () => {
@@ -74,5 +74,18 @@ describe("microphone reopen", () => {
     expect(reopenDeviceId([input("default"), input("laptop")], "headset")).toBe("default")
     expect(reopenDeviceId([input("laptop")], "headset")).toBe("laptop")
     expect(reopenDeviceId([], "headset")).toBe(null)
+  })
+})
+
+describe("separate Me / Them track sources", () => {
+  const microphone = { name: "raw microphone bus" }
+  const system = { name: "system audio" }
+
+  test("a call records Me from the microphone and Them from the system audio", () => {
+    expect(meetingTrackSources({ inPerson: false, microphone, system })).toEqual({ me: microphone, them: system })
+  })
+
+  test("an in-person meeting records no extra tracks: the mixed file is used", () => {
+    expect(meetingTrackSources({ inPerson: true, microphone, system })).toBeNull()
   })
 })
